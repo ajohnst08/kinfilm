@@ -1,13 +1,15 @@
 // Turn a list of chosen moments into one video, on this device.
 //
-// Frames are drawn upright and whole. Where a clip's shape differs from the
-// movie's, the gap is filled with a soft blur of the same picture rather than
-// black bars. Loudness is evened out gently: quiet clips come up, but never so
+// Frames are drawn upright. Where a clip's shape differs from the movie's, it is
+// enlarged as far as the faces in it allow, and the gap is filled with a soft blur
+// of the same picture rather than black bars. Cuts slide to a gap between words. Loudness is evened out gently: quiet clips come up, but never so
 // far that hiss does, and nothing is allowed to clip.
-import { ALL_FORMATS, AudioSample, AudioSampleSink, AudioSampleSource, BufferSource, BufferTarget, CanvasSource, EncodedAudioPacketSource, EncodedPacketSink, Input, Mp4OutputFormat, Output, StreamTarget, VideoSampleSink, canEncodeVideo } from './vendor/mediabunny.mjs';
+import { ALL_FORMATS, AudioSample, AudioSampleSink, AudioSampleSource, BufferSource, BufferTarget, CanvasSink, CanvasSource, EncodedAudioPacketSource, EncodedPacketSink, Input, Mp4OutputFormat, Output, StreamTarget, VideoSampleSink, canEncodeVideo } from './vendor/mediabunny.mjs';
 import { sourceOf } from './measure.js';
+import { focus } from './planner.js';
+import { FACE, findFaces, load } from './sense.js';
 
-const RATE = 48000, FPS = 30, FADE = 0.06, TARGET = -20, LIFT = 12, DROP = 12, CEILING = 0.84;
+const RATE = 48000, FPS = 30, FADE_IN = 0.08, FADE_OUT = 0.25, TARGET = -20, LIFT = 12, DROP = 12, CEILING = 0.84;
 
 // --- sound -----------------------------------------------------------------
 class Biquad {
@@ -26,7 +28,7 @@ export function loudness(ch) {
   let g = p.filter(v => lu(v) > -70); if (!g.length) return -Infinity;
   const rel = lu(avg(g)) - 10; g = g.filter(v => lu(v) > rel); return lu(avg(g));
 }
-async function soundOf(input, a, b) {
+async function raw(input, a, b) {
   const n = Math.round((b - a) * RATE), out = [new Float32Array(n), new Float32Array(n)];
   for (const track of await input.getAudioTracks()) {
     if (!await track.canDecode()) continue;
@@ -40,12 +42,37 @@ async function soundOf(input, a, b) {
     }
     break;
   }
-  const L = loudness(out); let peak = 0; for (const c of out) for (let i = 0; i < n; i++) peak = Math.max(peak, Math.abs(c[i]));
-  let gain = Number.isFinite(L) ? 10 ** (Math.max(-DROP, Math.min(LIFT, (TARGET - L) * 0.8)) / 20) : 1;
-  const f = Math.min(n / 2, FADE * RATE) | 0;
+  return out;
+}
+// The quietest spot within `reach` seconds of `at` (both in seconds, into `x`).
+export function quietSpot(x, rate, at, reach = 0.5) {
+  const hop = Math.round(rate * 0.02), n = Math.floor(x.length / hop), e = new Float64Array(n); let last = 0;
+  for (let i = 0; i < n; i++) { let s = 0; for (let j = i * hop; j < (i + 1) * hop; j++) { const d = x[j] - 0.95 * last; last = x[j]; s += d * d; } e[i] = 10 * Math.log10(s / hop + 1e-9); }
+  let best = at, low = Infinity;
+  for (let i = 0; i < n; i++) { const t = (i + 0.5) * hop / rate, far = Math.abs(t - at); if (far > reach) continue; let s = 0, c = 0; for (let j = Math.max(0, i - 4); j <= Math.min(n - 1, i + 4); j++) { s += e[j]; c++; } const v = s / c + 5 * far; if (v < low - 1e-9) { low = v; best = t; } }
+  return best;
+}
+// Settles where each moment starts and ends, and how its picture is framed.
+export async function prepare(m, tall) {
+  const input = new Input({ source: sourceOf(m.file), formats: ALL_FORMATS });
+  try {
+    const v = await input.getPrimaryVideoTrack(), dur = await v.computeDuration({ metadataOnly: true }), edge = async t => { const a = Math.max(0, t - 0.6), x = (await raw(input, a, Math.min(dur, t + 0.6)))[0]; return a + quietSpot(x, RATE, t - a); };
+    let { a, b } = m; if (a > 0.1) a = await edge(a); if (b < dur - 0.3) b = await edge(b); if (b - a > 1) { m.a = a; m.b = b; }
+    const turn = m.turn || 0, side = turn % 2, dw = await v.getDisplayWidth(), dh = await v.getDisplayHeight(), sw = side ? dh : dw, sh = side ? dw : dh, W = tall ? 1080 : 1920, H = tall ? 1920 : 1080; m.look = { zoom: 1, x: 0.5, y: 0.5 };
+    if ((sw > sh) !== (W > H)) {
+      await load(); const z = 640 / Math.max(dw, dh), k = FACE / Math.max(dw, dh), uw = sw * k, uh = sh * k, ox = (FACE - uw) / 2, oy = (FACE - uh) / 2, found = [], sink = new CanvasSink(v, { width: Math.round(dw * z), height: Math.round(dh * z), fit: 'fill' });
+      for (let i = 0; i < 6; i++) { const s = await sink.getCanvas(m.a + (m.b - m.a) * (i + 0.5) / 6); if (s) for (const f of await findFaces(s.canvas, (4 - turn) % 4)) found.push({ x: (f.x - ox) / uw, y: (f.y - oy) / uh, w: f.w / uw, h: f.h / uh }); }
+      m.look = focus(found, sw, sh, W, H);
+    }
+  } catch (e) { console.warn('Using the plain cut for', m.id, e); } finally { input.dispose(); }
+  return m;
+}
+async function soundOf(input, a, b) {
+  const out = await raw(input, a, b), n = out[0].length, L = loudness(out);   let gain = Number.isFinite(L) ? 10 ** (Math.max(-DROP, Math.min(LIFT, (TARGET - L) * 0.8)) / 20) : 1;
+  const fi = Math.min(n / 2, FADE_IN * RATE) | 0, fo = Math.min(n / 2, FADE_OUT * RATE) | 0;
   for (const c of out) {
     for (let i = 0; i < n; i++) { let v = c[i] * gain, m = Math.abs(v); if (m > 0.6) v = Math.sign(v) * (0.6 + (CEILING - 0.6) * Math.tanh((m - 0.6) / (CEILING - 0.6))); c[i] = v; }  // soft ceiling
-    for (let i = 0; i < f; i++) { const g = Math.sin(i / f * Math.PI / 2); c[i] *= g; c[n - 1 - i] *= g; }
+    for (let i = 0; i < fi; i++) c[i] *= Math.sin(i / fi * Math.PI / 2); for (let i = 0; i < fo; i++) c[n - 1 - i] *= Math.sin(i / fo * Math.PI / 2);
   }
   return { out, loud: L, gain };
 }
@@ -89,9 +116,9 @@ export async function soundtrack(moments, { stop, progress }) {
 
 // --- picture ---------------------------------------------------------------
 const tiny = new OffscreenCanvas(64, 64), tctx = tiny.getContext('2d');
-function paint(ctx, W, H, sample, turn, zoom) {
+function paint(ctx, W, H, sample, turn, look) {
   const side = turn % 2, sw = side ? sample.displayHeight : sample.displayWidth, sh = side ? sample.displayWidth : sample.displayHeight;
-  const fit = Math.min(W / sw, H / sh), fill = Math.max(W / sw, H / sh), near = fill / fit < 1.13, k = (near ? fill : fit) * zoom;
+  const fit = Math.min(W / sw, H / sh), fill = Math.max(W / sw, H / sh), near = fill / fit < 1.13, k = near ? fill : fit * look.zoom;
   const draw = (c, w, h, k, cx, cy) => { c.save(); c.translate(cx, cy); c.rotate(turn * Math.PI / 2); const dw = sample.displayWidth * k, dh = sample.displayHeight * k; sample.draw(c, -dw / 2, -dh / 2, dw, dh); c.restore(); };
   if (!near) {
     const s = Math.min(W, H) > 0 ? 64 / Math.max(W, H) : 1, tw = Math.max(2, Math.round(W * s)), th = Math.max(2, Math.round(H * s));
@@ -100,7 +127,7 @@ function paint(ctx, W, H, sample, turn, zoom) {
     ctx.imageSmoothingEnabled = true; ctx.imageSmoothingQuality = 'high'; ctx.drawImage(tiny, 0, 0, W, H);
     ctx.fillStyle = 'rgba(20,14,18,.38)'; ctx.fillRect(0, 0, W, H);
   }
-  draw(ctx, W, H, k, W / 2, H / 2);
+  draw(ctx, W, H, k, W / 2 + (near ? 0 : (0.5 - look.x) * sw * k), H / 2 + (near ? 0 : (0.5 - look.y) * sh * k));
 }
 function caption(ctx, W, H, text, sub, t) {
   const a = Math.min(1, t / 0.35, (2.8 - t) / 0.5); if (a <= 0) return;
@@ -124,7 +151,8 @@ export async function pickSize(tall, best = 1080) {
 
 // moments: [{ file, a, b, turn, title, sub }]   writable: { write(bytes, position) }
 export async function film(moments, writable, { tall = true, best, progress, stop } = {}) {
-  const sound = await soundtrack(moments, { stop, progress: x => progress?.(0.08 * x) }); if (!sound) return { error: 'stopped' };
+  for (const [i, m] of moments.entries()) { if (stop?.()) return { error: 'stopped' }; await prepare(m, tall); progress?.(0.06 * (i + 1) / moments.length); }
+  const sound = await soundtrack(moments, { stop, progress: x => progress?.(0.06 + 0.04 * x) }); if (!sound) return { error: 'stopped' };
   const packets = sound.packets, setup = { decoderConfig: await sound.track.getDecoderConfig() }; let next = (await packets.next()).value, told = false;
   const { W, H, bitrate, codec } = await pickSize(tall, best), canvas = new OffscreenCanvas(W, H), ctx = canvas.getContext('2d', { alpha: false });
   const out = new Output({ format: new Mp4OutputFormat({ fastStart: false }), target: new StreamTarget(new WritableStream({ write(c) { writable.write(c.data, c.position); } }), { chunked: true, chunkSize: 4 << 20 }) });
@@ -140,9 +168,9 @@ export async function film(moments, writable, { tall = true, best, progress, sto
         const v = await input.getPrimaryVideoTrack();
         const want = (function* () { for (let i = 0; i < len; i++) yield m.a + (i + 0.5) / FPS; })(); let i = 0, drawn = 0;
         for await (const s of new VideoSampleSink(v).samplesAtTimestamps(want)) {
-          if (s) { paint(ctx, W, H, s, m.turn || 0, 1); if (m.title) caption(ctx, W, H, m.title, m.sub, i / FPS); s.close(); drawn++; }
+          if (s) { paint(ctx, W, H, s, m.turn || 0, m.look ?? { zoom: 1, x: 0.5, y: 0.5 }); if (m.title) caption(ctx, W, H, m.title, m.sub, i / FPS); s.close(); drawn++; }
           await vs.add((startFrame + i) / FPS, 1 / FPS); shown = ++i;
-          if (i % 15 === 0) { progress?.(0.08 + 0.92 * (T + i / FPS) / total); if (stop?.()) break; }
+          if (i % 15 === 0) { progress?.(0.1 + 0.9 * (T + i / FPS) / total); if (stop?.()) break; }
         }
         if (!drawn) throw new Error('no picture');
         frame += i;

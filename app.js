@@ -14,7 +14,7 @@ const h = (tag, props = {}, ...kids) => {
   e.append(...kids.flat(9).filter(k => k != null && k !== false)); return e;
 };
 const svg = d => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2.2'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); s.append(p); return s; };
-const I = { lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', back: 'M15 5l-7 7 7 7', x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', share: 'M12 15V4M8 7.5L12 3.5l4 4M6 12v8h12v-8' };
+const I = { lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', back: 'M15 5l-7 7 7 7', x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', share: 'M12 15V4M8 7.5L12 3.5l4 4M6 12v8h12v-8', play: 'M8 5.5v13l10.5-6.5z' };
 const show = (...kids) => {
   $.replaceChildren(...kids.flat().filter(Boolean)); scrollTo(0, 0);
   const used = new Set([...$.querySelectorAll('img,video')].flatMap(e => [e.src, e.poster]));   // let go of pictures no longer on screen
@@ -118,11 +118,12 @@ function review() {
 }
 function flip(id, add) { if (add) { S.keep.add(id); S.out.delete(id); } else { S.out.add(id); S.keep.delete(id); } said[id] = add ? 'keep' : 'out'; put('prefs', 'said', said); review(); toast(add ? 'Added' : 'Left out from now on. It’s at the bottom if you change your mind.'); }
 function preview(c, m) {
-  const src = engine.clipURL(c.id), a = m?.a ?? c.rec.thumbAt ?? 0, b = m?.b ?? c.rec.dur, v = h('video', { src: `${src}#t=${a.toFixed(2)}`, playsInline: true, autoplay: true, onclick: () => v.paused ? v.play() : v.pause() }), frame = h('div', { class: 'frame' }, v); let turned = false;
+  const own = !!engine.playClip, src = own ? '' : engine.clipURL(c.id), a = m?.a ?? (own ? 0 : c.rec.thumbAt ?? 0), b = m?.b ?? c.rec.dur;      // Android plays it full screen instead
+  const v = own ? h('img', { src: url(c.thumb), alt: '' }) : h('video', { src: `${src}#t=${a.toFixed(2)}`, playsInline: true, autoplay: true, onclick: () => v.paused ? v.play() : v.pause() }), frame = h('div', { class: 'frame' }, v, own && h('button', { class: 'go', 'aria-label': 'Play', onclick: () => engine.playClip(c, a, b, turnOf(c)) }, h('i', {}, svg(I.play)))); let turned = false;
   const pose = () => { const t = turnOf(c), side = t % 2, r = c.rec, w = side ? r.h : r.w, k = side ? r.w : r.h; frame.style.aspectRatio = `${w} / ${k}`; frame.style.width = `min(100%, calc(56dvh * ${(w / k).toFixed(4)}))`; v.className = `turn${t}`; v.style.width = side ? `${k / w * 100}%` : '100%'; }; pose();
-  v.addEventListener('timeupdate', () => { if (m && v.currentTime > b) v.currentTime = a; });
+  if (!own) v.addEventListener('timeupdate', () => { if (m && v.currentTime > b) v.currentTime = a; });
   const d = h('dialog', { 'aria-label': 'Clip' }, h('div', { class: 'in stack' }, frame, h('p', { class: 'soft mid small' }, new Date(c.rec.t).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })), h('button', { class: 'btn' + (m ? '' : ' main'), onclick: () => { d.close(); flip(c.id, !m); } }, m ? 'Leave this one out' : 'Put it in the movie'), h('div', { class: 'pair' }, h('button', { class: 'btn plain', onclick: async () => { S.turns[c.id] = (turnOf(c) + 1) % 4; turned = true; pose(); await put('prefs', 'turns', S.turns); } }, 'Turn it'), h('button', { class: 'btn plain', onclick: () => d.close() }, 'Close'))));
-  d.addEventListener('close', () => { v.pause(); if (src.startsWith('blob:')) URL.revokeObjectURL(src); d.remove(); if (turned) review(); }); d.addEventListener('click', e => e.target === d && d.close()); document.body.append(d); d.showModal();
+  d.addEventListener('close', () => { v.pause?.(); if (src.startsWith('blob:')) URL.revokeObjectURL(src); d.remove(); if (turned) review(); }); d.addEventListener('click', e => e.target === d && d.close()); document.body.append(d); d.showModal();
 }
 
 // --- make and enjoy
@@ -140,9 +141,9 @@ async function making(p, meta) {
   } catch (e) { console.warn(e, e.detail); p ? review() : home(); toast(e.message === 'stopped' ? 'Stopped' : e.message === 'no-room' ? `Not enough free space on this ${device} for that movie. Try a shorter one.` : 'Something went wrong making the movie. Please try again.'); } finally { await engine.awake?.(false); }
 }
 async function watch(m, fresh) {
-  const u = await engine.movieURL(m); let sure = false; if (u.startsWith('blob:')) S.urls.push(u);
-  const rm = h('button', { class: 'btn plain', onclick: async () => { if (!sure) { sure = true; rm.textContent = 'Tap again to delete this movie'; return; } await engine.remove(m); toast('Movie deleted. Your videos are untouched.'); home(); } }, 'Delete this movie');
-  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), h('button', { class: 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), 'Save or share'), h('p', { class: 'soft small mid' }, engine.background ? 'It’s saved to your gallery too, in a folder called Kinfilm.' : m.blob ? 'Save it before you close this page. It can’t be kept here, which usually means this is a Private tab. Choose Save Video.' : 'To keep it with your photos, choose Save Video.'), rm));
+  const own = !!engine.play, u = own ? '' : await engine.movieURL(m); let sure = false; if (u.startsWith('blob:')) S.urls.push(u);
+  const rm = h('button', { class: 'btn plain', onclick: async () => { if (!sure) { sure = true; rm.textContent = 'Tap again to delete this movie'; return; } await engine.remove(m); toast(engine.background ? 'Deleted. Your videos, and any copy you saved, are untouched.' : 'Movie deleted. Your videos are untouched.'); home(); } }, 'Delete this movie');
+  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), own ? h('div', { class: 'frame still' + (m.tall === false ? ' wide' : '') }, h('img', { src: url(m.poster), alt: '' }), h('button', { class: 'go', 'aria-label': 'Play the movie', onclick: () => engine.play(m) }, h('i', {}, svg(I.play)))) : h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), h('button', { class: 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), 'Save or share'), h('p', { class: 'soft small mid' }, engine.background ? 'This also puts a copy in your gallery, in a folder called Kinfilm.' : m.blob ? 'Save it before you close this page. It can’t be kept here, which usually means this is a Private tab. Choose Save Video.' : 'To keep it with your photos, choose Save Video.'), rm));
 }
 
 window.__yl = { S, engine, gather, review, home, current };   // for testing

@@ -13,22 +13,34 @@ export function worth(rec) {
   return s.map((v, i) => (s[Math.max(0, i - 1)] + v + s[Math.min(n - 1, i + 1)]) / 3);
 }
 
-// Best stretches of `len` seconds, up to `count` that don't sit close together.
-export function moments(rec, len, count = 1) {
-  const s = worth(rec), n = s.length, w = Math.min(n, Math.max(1, Math.round(len / STEP))), c = [0];
+// How good each half-second mark is for a cut, 0 to 1: high where nobody is
+// talking, or where the talking pauses. The clip's own ends count as good.
+export function pauses(rec) {
+  const n = rec.db.length, loud = [...rec.db].sort((a, b) => a - b)[Math.floor(n * 0.8)] ?? -30, out = new Float64Array(n + 1).fill(1);
+  const voice = i => Math.max(...['talk', 'kid', 'laugh', 'sing', 'cry'].map(k => rec[k]?.[i] ?? 0));
+  for (let i = 1; i < n; i++) if (Math.max(voice(i - 1), voice(i)) >= 0.15) out[i] = clamp((loud - Math.min(rec.db[i - 1], rec.db[i])) / 14, 0, 1);
+  return out;
+}
+
+// Best stretches of about `len` seconds, up to `count` that don't sit close
+// together. Each may run up to `most` seconds so that it starts and ends where
+// the talking pauses, instead of stopping halfway through a sentence.
+export function moments(rec, len, count = 1, most = len * 1.7) {
+  const s = worth(rec), n = s.length, w = Math.min(n, Math.max(1, Math.round(len / STEP))), W = Math.max(w, Math.round(most / STEP)), c = [0], p = pauses(rec);
   for (const v of s) c.push(c.at(-1) + v);
-  const found = [], ok = (i) => found.every(f => i + w + 8 <= f.i || i >= f.i + w + 8);
+  const found = [], ok = (i) => found.every(f => i + w + 8 <= f.i || i >= f.j + 8);
   while (found.length < count) {
     let best = null;
     for (let i = 0; i + w <= n; i++) if (ok(i)) { const v = (c[i + w] - c[i]) / w; if (!best || v > best.v + 1e-9) best = { i, v }; }
     if (!best || (found.length && best.v < found[0].v * 0.85)) break;
-    found.push(best);
+    let top = -Infinity; const { i, v } = best;
+    for (let a = Math.max(0, i - 6); a <= Math.min(n - 1, i + 3); a++) for (let b = Math.max(a + 1, i + w - 3); b <= Math.min(n, i + w + 12, a + W); b++) {
+      if (found.some(f => a < f.j + 8 && b + 8 > f.i)) continue;
+      const q = p[a] + 1.3 * p[b] - 0.035 * Math.abs(b - a - w) + 0.6 * Math.min(0, (c[b] - c[a]) / (b - a) - v); if (q > top) { top = q; best.a = a; best.b = b; }
+    }
+    best.i = best.a ?? i; best.j = best.b ?? i + w; found.push(best);
   }
-  return found.map(({ i, v }) => {
-    // start on a quieter beat when one is close by, so words aren't cut in half
-    let j = i; for (const d of [-2, -1, 1, 2]) { const k = i + d; if (k >= 0 && k + w <= n && rec.db[k] < rec.db[j] - 4 && (c[k + w] - c[k]) / w > v - 0.08) j = k; }
-    const a = j * STEP, b = Math.min(rec.dur - 0.05, a + w * STEP); return { a: Math.max(0, a), b, score: v };
-  });
+  return found.map(({ i, j, v }) => ({ a: i * STEP, b: j >= n ? Math.max(i * STEP + 0.1, rec.dur - 0.05) : j * STEP, score: v }));
 }
 
 const share = (a, f) => a.reduce((s, v) => s + (f(v) ? 1 : 0), 0) / (a.length || 1), top = a => a.reduce((m, v) => Math.max(m, v), 0);
@@ -70,7 +82,9 @@ export function sort(recs, { out = new Set(), keep = new Set(), gap = SCENE_GAP 
 }
 
 const dayOf = t => { const d = new Date(t); return d.getFullYear() * 10000 + d.getMonth() * 100 + d.getDate(); }, monthOf = t => Math.floor(dayOf(t) / 100);
-export const momentLength = seconds => !seconds ? 10 : seconds <= 75 ? 4 : seconds <= 200 ? 5 : seconds <= 700 ? 7 : 10;
+// Clips a parent trimmed by hand kept about 11 seconds each (the middle half, 7
+// to 18), so moments are as close to that as the movie's length allows.
+export const momentLength = seconds => !seconds ? 11 : seconds <= 75 ? 5 : seconds <= 200 ? 7 : seconds <= 700 ? 9 : 11;
 
 export function ageText(birth, t) {
   if (!birth) return ''; const b = new Date(birth), d = new Date(t); if (d < b) return '';
@@ -79,9 +93,22 @@ export function ageText(birth, t) {
   if (m < 24) return `${m} month${m > 1 ? 's' : ''} old`; return `${Math.floor(m / 12)} years old`;
 }
 
+// A sideways-shaped clip in an upright movie (or the other way round) would fill
+// only a third of the screen. This enlarges it towards a square, but never so far
+// that a face is cut off. `faces`: [{ x, y, w, h }] as fractions of the upright
+// picture, from a few frames. Returns the zoom and which point to centre on.
+export function focus(faces, sw, sh, W, H) {
+  const wide = sw / sh, whole = { zoom: 1, x: 0.5, y: 0.5 }; if ((wide > 1) === (W > H) || Math.abs(wide - 1) < 0.05) return whole;
+  const most = Math.min(Math.max(wide, 1 / wide), Math.max(W / sw, H / sh) / Math.min(W / sw, H / sh)), k = wide > 1 ? 'x' : 'y', len = wide > 1 ? 'w' : 'h', big = top(faces.map(f => f.w * f.h));
+  const seen = faces.filter(f => f.w * f.h >= 0.2 * big); if (!seen.length) return { ...whole, zoom: Math.min(most, 4 / 3) };   // nobody found: trim only a little
+  const lo = Math.max(0, Math.min(...seen.map(f => f[k] - 0.5 * f[len]))), hi = Math.min(1, Math.max(...seen.map(f => f[k] + 1.5 * f[len])));
+  const zoom = clamp(1 / Math.max(0.01, hi - lo), 1, most), half = 0.5 / zoom; return { ...whole, zoom, [k]: clamp((lo + hi) / 2, half, 1 - half) };
+}
+
 // seconds: how long the movie should be, or 0 for everything worth keeping.
 export function plan(recs, { seconds = 0, out, keep, birth, name = '' } = {}) {
-  const why = sort(recs, { out, keep }), len = momentLength(seconds), pool = [];
+  const why = sort(recs, { out, keep }), pool = [], usable = recs.filter(r => !why.has(r.id)).length;
+  const len = seconds ? Math.min(11, Math.max(momentLength(seconds), seconds / Math.max(1, usable))) : momentLength(0);   // few videos: let each run longer
   for (const r of recs) if (!why.has(r.id)) {
     const whole = r.edit && r.dur <= len * 1.6, n = seconds ? 1 : 1 + (r.dur > 75 ? 1 : 0) + (r.dur > 180 ? 1 : 0), c = charm(r);
     const got = whole ? [{ a: 0, b: r.dur - 0.05, score: 9 }] : moments(r, len, n);
