@@ -1,0 +1,134 @@
+import { WebEngine } from './engine.js';
+import { plan as makePlan, straighten } from './planner.js';
+import { get, put } from './store.js';
+
+const engine = window.KinfilmNative ? new ((await import('./native.js')).NativeEngine)() : new WebEngine();
+const $ = document.getElementById('app'), toastEl = document.getElementById('toast');
+const said = await get('prefs', 'said') ?? {};               // what the person chose to leave out or add, remembered for next time
+const S = { clips: [], out: new Set(Object.keys(said).filter(k => said[k] === 'out')), keep: new Set(Object.keys(said).filter(k => said[k] === 'keep')), seconds: 180, child: await get('prefs', 'child') ?? {}, turns: await get('prefs', 'turns') ?? {}, urls: [] };
+
+// --- tiny helpers
+const h = (tag, props = {}, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props ?? {})) { if (v == null || v === false) continue; if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else if (k === 'class') e.className = v; else if (k in e && k !== 'list') e[k] = v; else e.setAttribute(k, v); }
+  e.append(...kids.flat(9).filter(k => k != null && k !== false)); return e;
+};
+const svg = d => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2.2'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); s.append(p); return s; };
+const I = { lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', back: 'M15 5l-7 7 7 7', x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', share: 'M12 15V4M8 7.5L12 3.5l4 4M6 12v8h12v-8' };
+const show = (...kids) => {
+  $.replaceChildren(...kids.flat().filter(Boolean)); scrollTo(0, 0);
+  const used = new Set([...$.querySelectorAll('img,video')].flatMap(e => [e.src, e.poster]));   // let go of pictures no longer on screen
+  S.urls = S.urls.filter(u => used.has(u) || (URL.revokeObjectURL(u), false));
+};
+const url = b => { if (typeof b === 'string' || !b) return b ?? ''; const u = URL.createObjectURL(b); S.urls.push(u); return u; };
+const toast = t => { toastEl.textContent = t; toastEl.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => toastEl.classList.remove('on'), 3800); };
+const howLong = s => { s = Math.round(s); return s < 60 ? `${s} seconds` : s < 600 ? `${Math.floor(s / 60)} min ${s % 60 ? `${s % 60} sec` : ''}`.trim() : `${Math.round(s / 60)} minutes`; };
+const month = t => new Date(t).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+const lock = () => h('p', { class: 'lock' }, svg(I.lock), 'Your videos never leave this phone.');
+const bar = (back, right) => (S.back = back ?? null, h('div', { class: 'bar' }, back ? h('button', { class: 'icon', 'aria-label': 'Back', onclick: back }, svg(I.back)) : h('div', { class: 'brand' }, h('img', { src: 'icons/icon.svg', alt: '' }), 'Kinfilm'), right ?? h('span')));
+
+// --- home
+async function home() {
+  S.back = null;
+  const why = await engine.check(), movies = why ? [] : await engine.movies();
+  if (why) return show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), h('h1', {}, why === 'old' ? 'This phone needs an update first' : 'Please open the secure link'), h('p', { class: 'soft' }, why === 'old' ? 'On an iPhone, open Settings, then General, then Software Update, and install iOS 26 or later. Then come back here.' : 'The address should start with https.')));
+  const gear = h('button', { class: 'pill', onclick: settings }, S.child.name ? S.child.name : 'Add a birthday');
+  show(bar(null, gear),
+    movies.length ? h('div', { class: 'stack' }, h('h1', {}, 'Your movies'), h('div', { class: 'movies' }, movies.map(m => h('button', { class: 'movie', onclick: () => watch(m) }, h('img', { src: url(m.poster), alt: '' }), h('span', {}, m.title, h('small', {}, howLong(m.seconds)))))))
+      : h('div', { class: 'stack mid' }, h('div', { class: 'gap' }), h('img', { class: 'hero', src: 'icons/hero.svg', alt: '' }), h('h1', {}, 'All those videos, one lovely movie'), h('p', { class: 'soft' }, 'Kinfilm finds the faces, giggles and little voices in your videos and puts the best bits together.')),
+    h('div', { class: 'grow gap' }), await tip(),
+    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : engine.canScan ? 'Make a movie' : 'Choose videos'), lock()));
+}
+
+// iPhones keep an app's movies safe only once it is on the Home Screen.
+async function tip() {
+  const iphone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!iphone || navigator.standalone || await get('prefs', 'tipped')) return null;
+  const e = h('div', { class: 'note tip' }, h('div', {}, h('b', {}, 'Keep Kinfilm on your phone'), 'Tap Share (it may be under the three dots), then Add to Home Screen. Open it from there next time.'), h('button', { onclick: async () => { await put('prefs', 'tipped', true); e.remove(); } }, 'OK')); return e;
+}
+function settings() {
+  const n = h('input', { type: 'text', value: S.child.name ?? '', autocomplete: 'off', maxLength: 24 }), b = h('input', { type: 'date', value: S.child.birth ?? '' });
+  show(bar(home), h('div', { class: 'stack' }, h('h1', {}, 'Show their age'), h('p', { class: 'soft' }, 'Optional. Add a child’s birthday and the movie will say how old they are as the months go by.'),
+    h('label', { class: 'field' }, 'Name', n), h('label', { class: 'field' }, 'Birthday', b), h('div', {}),
+    h('button', { class: 'btn main', onclick: async () => { S.child = { name: n.value.trim(), birth: b.value }; await put('prefs', 'child', S.child); toast('Saved'); home(); } }, 'Save'), lock()));
+}
+
+// --- gather
+async function start() {
+  navigator.storage?.persist?.();
+  if (engine.canScan) return engine.choose({ h, show, bar, home, go: gather, lock });
+  const files = await engine.pick(); if (files.length) gather(await engine.adopt(files));
+}
+async function gather(clips) {
+  S.clips = clips; const todo = clips.filter(c => !c.rec && !c.bad); if (todo.length) await watching(todo); if (S.clips.some(c => c.rec)) review(); else if (!S.paused) { toast('Those files didn’t have any video this phone can open.'); home(); } S.paused = false;
+}
+async function watching(todo) {
+  const ctl = new AbortController(), t0 = Date.now(), R = 97, C = 2 * Math.PI * R;
+  const ring = h('div', { class: 'ring' }), face = h('img', { alt: '', src: '' }), title = h('h1', {}, 'Watching your videos'), line = h('p', { class: 'soft', 'aria-live': 'polite' }, 'Getting ready…'), left = h('p', { class: 'soft small' }, '\u00a0');
+  ring.innerHTML = `<svg viewBox="0 0 208 208"><circle cx="104" cy="104" r="${R}"/><circle cx="104" cy="104" r="${R}" stroke-dasharray="${C}" stroke-dashoffset="${C}"/></svg>`; ring.append(h('div', { class: 'face' }, face)); const arc = ring.querySelectorAll('circle')[1];
+  let smiles = 0, giggles = 0;
+  show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), ring, h('div', {}), title, line, left), h('div', { class: 'stack foot' }, h('p', { class: 'note mid' }, engine.background ? 'You can close the app. It will tell you when it’s ready.' : 'Please keep this screen open. If you have to stop, it will remember where it was.'), h('button', { class: 'btn plain', onclick: () => { S.paused = true; ctl.abort(); } }, 'Stop for now')));
+  await engine.awake?.(true); const back = () => document.visibilityState === 'visible' && engine.awake?.(true); document.addEventListener('visibilitychange', back);
+  try {
+    await engine.measure(todo, { signal: ctl.signal,
+      progress: (p, done, total) => { arc.setAttribute('stroke-dashoffset', C * (1 - p)); line.textContent = `${Math.min(total, done + 1)} of ${total}`; const s = (Date.now() - t0) / 1000; if (p > 0.04 && s > 6) { const r = s / p - s; left.textContent = r < 50 ? 'Less than a minute left' : `About ${Math.max(1, Math.round(r / 60))} minute${r >= 90 ? 's' : ''} left`; } },
+      each: c => { if (!c.rec) return; if (c.thumb) { face.src = url(c.thumb); face.style.animation = 'none'; void face.offsetWidth; face.style.animation = ''; } if (Math.max(...c.rec.happy) > 0.6) smiles++; if (Math.max(...c.rec.laugh) > 0.25) giggles++; if (smiles + giggles) title.textContent = [smiles && `${smiles} smile${smiles > 1 ? 's' : ''}`, giggles && `${giggles} giggle${giggles > 1 ? 's' : ''}`].filter(Boolean).join(' and ') + ' so far'; } });
+  } finally { document.removeEventListener('visibilitychange', back); await engine.awake?.(false); }
+  if (S.paused) S.clips = S.clips.filter(c => c.rec);
+}
+
+// --- choose
+const turnOf = c => S.turns[c.id] ?? (c.rec ? straighten(c.rec) : 0);      // quarter turns clockwise, for clips filmed sideways
+const WHY = { nobody: 'No people in these', retake: 'Another take was better', short: 'Very short', edited: 'You already have an edited copy', you: 'You left these out', fit: 'Didn’t fit this length' };
+function current() {
+  const recs = S.clips.filter(c => c.rec).map(c => c.rec), p = makePlan(recs, { seconds: S.seconds, out: S.out, keep: S.keep, birth: S.child.birth && S.child.birth + 'T12:00', name: S.child.name });
+  const by = new Map(S.clips.map(c => [c.id, c])); for (const m of p.moments) m.turn = turnOf(by.get(m.id)); const tall = p.moments.filter(m => { const r = by.get(m.id).rec; return (r.h > r.w) !== (m.turn % 2 === 1); }).length >= p.moments.length / 2; const used = new Set(p.moments.map(m => m.id)), left = {};
+  for (const r of recs) if (!used.has(r.id)) (left[p.why.get(r.id) ?? 'fit'] ??= []).push(r.id); return { ...p, tall, by, left };
+}
+function review() {
+  const recs = S.clips.filter(c => c.rec).length, y = scrollY, opened = document.querySelector('details')?.open, full = (() => { const k = S.seconds; S.seconds = 0; const s = current().seconds; S.seconds = k; return s; })();
+  const sizes = [[60, '1 min'], [180, '3 min'], [600, '10 min']].filter(([s]) => s < full * 0.92); if (S.seconds && !sizes.some(([s]) => s === S.seconds)) S.seconds = sizes.at(-1)?.[0] ?? 0;
+  const p = current(), groups = new Map(); for (const m of p.moments) { const k = month(m.t); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
+  const tile = (id, m) => { const c = p.by.get(id), out = !m; return h('div', { class: 'tile' + (out ? ' out' : '') }, h('button', { 'aria-label': 'Play this clip', onclick: () => preview(c, m) }, h('img', { src: url(c.thumb), alt: '', loading: 'lazy', class: `turn${turnOf(c)}` })), h('button', { class: 'flip', 'aria-label': out ? 'Put it in the movie' : 'Leave it out', onclick: () => flip(id, out) }, h('i', {}, svg(out ? I.plus : I.x)))); };
+  const leftN = Object.values(p.left).reduce((s, a) => s + a.length, 0);
+  show(bar(home), h('div', { class: 'stack' }, h('h1', {}, p.moments.length ? `Your movie is ${howLong(p.seconds)}` : 'Nothing picked yet'), h('p', { class: 'soft' }, `${p.moments.length} moments from ${recs} videos. Tap a picture to watch it, or the X to leave it out.`)), h('div', { class: 'gap' }),
+    sizes.length > 0 && h('div', { class: 'chips', role: 'group', 'aria-label': 'How long' }, [...sizes, [0, 'All the best']].map(([s, t]) => h('button', { 'aria-pressed': String(S.seconds === s), onclick: () => { S.seconds = s; review(); } }, t))),
+    [...groups].map(([k, ms]) => [h('div', { class: 'month' }, h('h2', {}, k)), h('div', { class: 'grid' }, ms.map(m => tile(m.id, m)))]).flat(),
+    leftN ? h('details', { open: opened }, h('summary', {}, `Left out (${leftN})`), Object.entries(p.left).map(([w, ids]) => [h('div', { class: 'month' }, h('span', { class: 'soft' }, WHY[w])), h('div', { class: 'grid' }, ids.slice(0, 120).map(id => tile(id)))])) : null,
+    h('div', { class: 'grow' }), h('div', { class: 'foot' }, h('button', { class: 'btn main', disabled: !p.moments.length, onclick: () => make(p) }, 'Make my movie')));
+  scrollTo(0, y);
+}
+function flip(id, add) { if (add) { S.keep.add(id); S.out.delete(id); } else { S.out.add(id); S.keep.delete(id); } said[id] = add ? 'keep' : 'out'; put('prefs', 'said', said); review(); toast(add ? 'Added' : 'Left out from now on. It’s at the bottom if you change your mind.'); }
+function preview(c, m) {
+  const src = engine.clipURL(c.id), a = m?.a ?? c.rec.thumbAt ?? 0, b = m?.b ?? c.rec.dur, v = h('video', { src: `${src}#t=${a.toFixed(2)}`, playsInline: true, autoplay: true, onclick: () => v.paused ? v.play() : v.pause() }), frame = h('div', { class: 'frame' }, v); let turned = false;
+  const pose = () => { const t = turnOf(c), side = t % 2, r = c.rec, w = side ? r.h : r.w, k = side ? r.w : r.h; frame.style.aspectRatio = `${w} / ${k}`; frame.style.width = `min(100%, calc(56dvh * ${(w / k).toFixed(4)}))`; v.className = `turn${t}`; v.style.width = side ? `${k / w * 100}%` : '100%'; }; pose();
+  v.addEventListener('timeupdate', () => { if (m && v.currentTime > b) v.currentTime = a; });
+  const d = h('dialog', { 'aria-label': 'Clip' }, h('div', { class: 'in stack' }, frame, h('p', { class: 'soft mid small' }, new Date(c.rec.t).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })), h('button', { class: 'btn' + (m ? '' : ' main'), onclick: () => { d.close(); flip(c.id, !m); } }, m ? 'Leave this one out' : 'Put it in the movie'), h('div', { class: 'pair' }, h('button', { class: 'btn plain', onclick: async () => { S.turns[c.id] = (turnOf(c) + 1) % 4; turned = true; pose(); await put('prefs', 'turns', S.turns); } }, 'Turn it'), h('button', { class: 'btn plain', onclick: () => d.close() }, 'Close'))));
+  d.addEventListener('close', () => { v.pause(); if (src.startsWith('blob:')) URL.revokeObjectURL(src); d.remove(); if (turned) review(); }); d.addEventListener('click', e => e.target === d && d.close()); document.body.append(d); d.showModal();
+}
+
+// --- make and enjoy
+function make(p) {
+  const a = p.moments[0].t, z = p.moments.at(-1).t, s = month(a), e = month(z), other = new Date(a).getFullYear() !== new Date(z).getFullYear();
+  const title = s === e ? s : `${new Date(a).toLocaleDateString(undefined, { month: 'long', ...(other && { year: 'numeric' }) })} to ${e}`, best = p.moments.reduce((x, m) => m.value > x.value ? m : x);
+  return making(p, { title, poster: p.by.get(best.id).thumb, posterId: best.id, count: p.moments.length });
+}
+async function making(p, meta) {
+  const ctl = new AbortController(), meter = h('h1', {}, '0%'), t0 = Date.now(), left = h('p', { class: 'soft' }, '\u00a0');
+  show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), h('div', { class: 'ring' }, h('div', { class: 'face' }, h('img', { src: meta ? url(meta.poster) : 'icons/icon.svg', alt: '' }))), h('p', { class: 'soft' }, 'Putting your movie together'), meter, left), h('div', { class: 'stack foot' }, h('p', { class: 'note mid' }, engine.background ? 'You can close the app. It will tell you when it’s ready.' : 'Please keep this screen open until it’s done.'), h('button', { class: 'btn plain', onclick: () => ctl.abort() }, 'Cancel')));
+  await engine.awake?.(true); let p0 = null;
+  try {
+    const m = await engine.film(p, meta, { signal: ctl.signal, progress: x => { p0 ??= x; meter.textContent = `${Math.round(x * 100)}%`; const s = (Date.now() - t0) / 1000; if (x - p0 > 0.04 && s > 6) { const r = s / (x - p0) * (1 - x); left.textContent = r < 50 ? 'Nearly there' : `About ${Math.round(r / 60) || 1} min left`; } } }); watch(m, true);
+  } catch (e) { console.warn(e, e.detail); p ? review() : home(); toast(e.message === 'stopped' ? 'Stopped' : e.message === 'no-room' ? 'Not enough free space on this phone for that movie. Try a shorter one.' : 'Something went wrong making the movie. Please try again.'); } finally { await engine.awake?.(false); }
+}
+async function watch(m, fresh) {
+  const u = await engine.movieURL(m); let sure = false; if (u.startsWith('blob:')) S.urls.push(u);
+  const rm = h('button', { class: 'btn plain', onclick: async () => { if (!sure) { sure = true; rm.textContent = 'Tap again to delete this movie'; return; } await engine.remove(m); toast('Movie deleted. Your videos are untouched.'); home(); } }, 'Delete this movie');
+  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), h('button', { class: 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), 'Save or share'), h('p', { class: 'soft small mid' }, engine.background ? 'It’s saved to your gallery too, in a folder called Kinfilm.' : 'To keep it with your photos, choose Save Video.'), rm));
+}
+
+window.__yl = { S, engine, gather, review, home, current };   // for testing
+if ('serviceWorker' in navigator && location.hostname !== 'localhost' && !window.KinfilmNative) navigator.serviceWorker.register('sw.js');
+window.goBack = () => { const d = document.querySelector('dialog'); if (d) { d.close(); return true; } if (S.back) { S.back(); return true; } return false; };
+const again = await engine.resume?.();
+again?.film ? making(null, null) : again?.clips?.length ? gather(again.clips) : home();

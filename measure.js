@@ -1,0 +1,101 @@
+// Watch and listen to one video, and boil it down to a few numbers per half
+// second. Nothing here decides anything; planner.js does that.
+import { ALL_FORMATS, AudioSampleSink, BlobSource, CanvasSink, EncodedPacketSink, Input, UrlSource } from './vendor/mediabunny.mjs';
+import { dateFromName } from './dates.js';
+import { moments } from './planner.js';
+import { eyeAngle, findFaces, happiness, hear, load, portrait } from './sense.js';
+
+export const RECORD_VERSION = 1, STEP = 0.5;
+// a file the person picked, or (when testing) one served by this same computer
+export const sourceOf = f => f instanceof Blob ? new BlobSource(f) : new UrlSource(f.url);
+const LOOK = 640;                              // frames are read at this size
+
+async function whenFilmed(input, file, dur) {
+  const named = dateFromName(file.name);
+  if (named?.exact) return named.t;
+  const tags = await input.getMetadataTags().catch(() => ({}));
+  const apple = tags.raw && Object.entries(tags.raw).find(([k]) => /creationdate/i.test(k))?.[1];
+  const t = apple && typeof apple === 'string' ? Date.parse(apple.replace(/([+-]\d\d)(\d\d)$/, '$1:$2')) : NaN;
+  if (t > 9e11) return t;                      // iPhone: start of filming, with time zone
+  const made = tags.creationTime ?? tags.date;
+  if (made && +made > 9e11) return +made - dur * 1000;   // others stamp the end
+  return named?.t ?? file.lastModified;
+}
+
+async function listen(track, stop) {
+  const rate = await track.getSampleRate(), k = rate / 16000, chunks = []; let total = 0, carry = 0, sum = 0, cnt = 0, first = null;
+  for await (const s of new AudioSampleSink(track).samples()) {
+    if (stop?.()) { s.close(); return null; }
+    if (first === null) first = Math.max(0, s.timestamp);
+    const n = s.numberOfFrames, ch = Math.min(2, s.numberOfChannels), mono = new Float32Array(n), p = new Float32Array(n);
+    for (let c = 0; c < ch; c++) { s.copyTo(p, { planeIndex: c, format: 'f32-planar' }); for (let i = 0; i < n; i++) mono[i] += p[i] / ch; }
+    s.close();
+    const out = new Float32Array(Math.ceil(n / k) + 1); let o = 0;
+    for (let i = 0; i < n; i++) { sum += mono[i]; cnt++; carry++; if (carry >= k) { out[o++] = sum / cnt; sum = cnt = 0; carry -= k; } }
+    chunks.push(out.subarray(0, o)); total += o;
+  }
+  const lead = Math.round((first ?? 0) * 16000), pcm = new Float32Array(total + lead); let q = lead;
+  for (const c of chunks) { pcm.set(c, q); q += c.length; }
+  return pcm;
+}
+
+// About one frame a second, preferring key frames: a phone can open those
+// directly instead of decoding everything in between.
+async function lookTimes(track, dur) {
+  const sink = new EncodedPacketSink(track), t = []; let p = await sink.getFirstKeyPacket({ metadataOnly: true }), last = -9;
+  while (p) { while (p.timestamp - last > 2.6 && last >= 0) t.push(last += 1.3); if (p.timestamp - last >= 0.85) t.push(last = p.timestamp); p = await sink.getNextKeyPacket(p, { metadataOnly: true }); }
+  while (dur - last > 2.6) t.push(last += 1.3);
+  return t;
+}
+
+const r2 = a => Array.from(a, v => Math.round(v * 100) / 100);
+
+export async function measure(file, { stop, progress } = {}) {
+  await load();
+  const input = new Input({ source: sourceOf(file), formats: ALL_FORMATS });
+  try {
+    const video = await input.getPrimaryVideoTrack();
+    if (!video) return { error: 'no-video' };
+    if (!await video.canDecode()) return { error: 'cannot-play' };
+    const dur = await video.computeDuration({ metadataOnly: true }), W = await video.getDisplayWidth(), H = await video.getDisplayHeight();
+    let snd = null, sound = null;
+    for (const a of await input.getAudioTracks()) if (await a.canDecode()) { snd = a; break; }
+    if (snd) { const pcm = await listen(snd, stop); if (!pcm) return { error: 'stopped' }; sound = await hear(pcm); }
+
+    const times = await lookTimes(video, dur), scale = Math.min(1, LOOK / Math.max(W, H));
+    const sink = new CanvasSink(video, { width: Math.round(W * scale), height: Math.round(H * scale), fit: 'fill', poolSize: 2 });
+    const seen = [], turns = [0, 0, 0, 0]; let turn = 0, i = 0;
+    for await (const shot of sink.canvasesAtTimestamps(times)) {
+      if (stop?.()) return { error: 'stopped' };
+      if (!shot) { i++; continue; }
+      const c = shot.canvas; let fs = null;
+      if (i % 3 === 0) {                       // which way up are the faces?
+        const q = [], all = [];
+        for (let k = 0; k < 4; k++) { all.push(await findFaces(c, k)); const f = all[k][0]; q.push(f ? f.score * Math.max(0, Math.cos(eyeAngle(f))) : 0); }
+        q.forEach((v, k) => turns[k] += v); q[0] += 0.05; turn = q.indexOf(Math.max(...q)); fs = all[turn];
+      }
+      fs ??= await findFaces(c, turn);
+      seen.push({ t: times[i], n: fs.length, area: fs[0] ? fs[0].w * fs[0].h / 102400 : 0, score: fs[0]?.score ?? 0, happy: 0, faces: fs.slice(0, 2).map(f => portrait(c, turn, f)) });
+      i++; progress?.(0.9 * i / times.length);
+    }
+    const n = Math.max(1, Math.floor(dur / STEP));
+    const spread = f => { const o = []; for (let s = 0, j = 0; s < n; s++) { const t = (s + 0.5) * STEP; while (j + 1 < seen.length && Math.abs(seen[j + 1].t - t) <= Math.abs(seen[j].t - t)) j++; o.push(seen[j] ? f(seen[j]) : 0); } return o; };
+    const fit = a => { const o = new Float32Array(n); for (let s = 0; s < n; s++) o[s] = a ? a[Math.min(s, a.length - 1)] : 0; return o; };
+    const rec = { v: RECORD_VERSION, name: file.name, size: file.size, t: await whenFilmed(input, file, dur), dur, w: W, h: H, turns: r2(turns), looks: seen.length, hasSound: !!sound, thumbAt: 0,
+      face: spread(v => v.n), size_: r2(spread(v => Math.sqrt(v.area))), happy: [] };
+    for (const k of ['kid', 'laugh', 'cry', 'talk', 'sing', 'quiet']) rec[k] = r2(sound ? fit(sound[k]) : new Float32Array(n).fill(k === 'quiet' ? 1 : 0));
+    rec.db = Array.from(sound ? fit(sound.db) : new Float32Array(n).fill(-120), v => Math.round(v * 10) / 10);
+
+    // Smiles are only read in the stretch most likely to be used, and the
+    // cover picture comes from there too.
+    const spots = moments(rec, Math.min(10, dur), dur > 75 ? 2 : 1), inside = v => spots.some(m => v.t >= m.a - 0.6 && v.t <= m.b + 0.6);
+    for (const v of seen) if (inside(v)) for (const px of v.faces) v.happy = Math.max(v.happy, await happiness(px));
+    rec.happy = r2(spread(v => v.happy));
+    const pretty = v => Math.sqrt(v.area) + 0.5 * v.happy + 0.3 * v.score, best = (seen.some(inside) ? seen.filter(inside) : seen).reduce((a, v) => !a || pretty(v) > pretty(a) ? v : a, null); let thumb = null;
+    if (best) {
+      const k = 360 / Math.max(W, H), shot = await new CanvasSink(video, { width: Math.round(W * k), height: Math.round(H * k), fit: 'fill' }).getCanvas(best.t);
+      if (shot) { rec.thumbAt = best.t; thumb = await (shot.canvas.convertToBlob?.({ type: 'image/jpeg', quality: 0.8 }) ?? new Promise(r => shot.canvas.toBlob(r, 'image/jpeg', 0.8))); }
+    }
+    progress?.(1); return { rec, thumb };
+  } finally { input.dispose(); }
+}

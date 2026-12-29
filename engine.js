@@ -1,0 +1,74 @@
+// The engine for browsers (iPhones, or any phone without the Android app).
+// The Android app supplies its own with the same methods; see native.js.
+import { all, del, dropMovie, get, keyOf, movieFile, put, room } from './store.js';
+
+export class WebEngine {
+  background = false; canScan = false; #n = 0; #jobs = new Map(); #pool = []; #files = new Map();
+
+  async check() {
+    if (!window.isSecureContext) return 'insecure';
+    const old = !('VideoDecoder' in window) || !('AudioDecoder' in window) || !('AudioEncoder' in window) || !('OffscreenCanvas' in window) || !navigator.storage?.getDirectory;
+    return old ? 'old' : null;
+  }
+  // --- choosing videos
+  pick() {
+    return new Promise(ok => {
+      const i = document.createElement('input'); i.type = 'file'; i.accept = 'video/*'; i.multiple = true; i.hidden = true; document.body.append(i);
+      i.onchange = () => { ok([...i.files]); i.remove(); }; i.oncancel = () => { ok([]); i.remove(); }; i.click();
+    }).then(fs => fs.filter(f => f.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm|mkv)$/i.test(f.name)));
+  }
+  async adopt(files) {                          // -> [{ id, name, rec?, thumb? }]
+    const out = [];
+    for (const f of files) { const id = keyOf(f); if (this.#files.has(id) && out.some(o => o.id === id)) continue; this.#files.set(id, f); const s = await get('seen', id); out.push({ id, name: f.name, rec: s?.rec && { ...s.rec, id }, thumb: s?.thumb, bad: s?.bad }); }
+    return out;
+  }
+  has(id) { return this.#files.has(id); }
+  clipURL(id) { const f = this.#files.get(id); return f ? URL.createObjectURL(f) : null; }
+
+  // --- workers
+  #worker() {
+    const w = new Worker(new URL('./engine.worker.js', import.meta.url), { type: 'module' }); w.busy = 0;
+    w.onmessage = ({ data: m }) => { const j = this.#jobs.get(m.id); if (!j) return; if ('progress' in m) return j.progress?.(m.progress); this.#jobs.delete(m.id); w.busy = 0; m.failed ? j.no(Object.assign(new Error(m.failed), { detail: m.stack })) : j.ok(m.done); };
+    w.onerror = e => { e.preventDefault?.(); for (const [id, j] of this.#jobs) if (j.w === w) { this.#jobs.delete(id); j.no(new Error('worker-died')); } w.terminate(); this.#pool = this.#pool.filter(x => x !== w); };
+    this.#pool.push(w); return w;
+  }
+  #run(w, msg, progress, signal) {
+    return new Promise((ok, no) => { const id = ++this.#n; w.busy = id; this.#jobs.set(id, { ok, no, progress, w }); signal?.addEventListener('abort', () => w.postMessage({ do: 'stop', id }), { once: true }); w.postMessage({ ...msg, id }); });
+  }
+  // Watches every clip that hasn't been seen, two at a time where the phone can.
+  async measure(clips, { each, progress, signal }) {
+    const todo = clips.filter(c => !c.rec && !c.bad), total = todo.length, part = new Map(); let done = 0;
+    const tell = () => progress?.((done + [...part.values()].reduce((a, b) => a + b, 0)) / Math.max(1, total), done, total);
+    const lane = async () => {
+      let w = this.#pool.find(x => !x.busy) ?? this.#worker(); w.busy = -1;
+      while (todo.length && !signal?.aborted) {
+        const c = todo.shift(); let r;
+        try { r = await this.#run(w, { do: 'measure', file: this.#files.get(c.id) }, p => { part.set(c.id, p); tell(); }, signal); }
+        catch (e) { r = { error: e.message }; if (e.message === 'worker-died') w = this.#worker(); console.warn(c.name, e.message, e.detail); }
+        part.delete(c.id); if (r.error === 'stopped') break;
+        if (r.rec) { c.rec = { ...r.rec, id: c.id }; c.thumb = r.thumb; await put('seen', c.id, { rec: r.rec, thumb: r.thumb }); }
+        else { c.bad = r.error; if (r.error === 'no-video' || r.error === 'cannot-play') await put('seen', c.id, { bad: r.error }); }
+        done++; tell(); await each?.(c);
+      }
+      w.busy = 0;
+    };
+    await Promise.all(Array.from({ length: Math.min(total, (navigator.hardwareConcurrency ?? 4) >= 6 ? 2 : 1) }, lane));
+  }
+  async film(plan, meta, { progress, signal }) {
+    const id = `m${Date.now()}`, name = `${id}.mp4`, need = plan.seconds * 1.6e6, free = await room(); if (free && free < need * 0.6) throw new Error('no-room');
+    while (this.#pool.length > 1) this.#pool.pop().terminate(); const w = this.#pool.find(x => !x.busy) ?? this.#worker();
+    const r = await this.#run(w, { do: 'film', name, moments: plan.moments.map(m => ({ id: m.id, file: this.#files.get(m.id), a: m.a, b: m.b, turn: m.turn ?? 0, title: m.title, sub: m.sub })), options: { tall: plan.tall, best: free && free < need * 1.3 ? 720 : 1080 } }, progress, signal);
+    if (r.error) throw new Error(r.error);
+    const m = { id, file: name, made: Date.now(), seconds: r.seconds, ...meta }; await put('movies', id, m); return m;
+  }
+  async movies() { return (await all('movies')).sort((a, b) => b.made - a.made); }
+  async movieURL(m) { return URL.createObjectURL(await movieFile(m.file)); }
+  async share(m) {
+    const f = await movieFile(m.file), nice = new File([f], `${m.title.replace(/[^\w ,–-]/g, '')}.mp4`, { type: 'video/mp4' });
+    if (navigator.canShare?.({ files: [nice] })) { try { await navigator.share({ files: [nice] }); return true; } catch (e) { if (e.name === 'AbortError') return false; } }
+    const a = document.createElement('a'); a.href = URL.createObjectURL(nice); a.download = nice.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4); return true;
+  }
+  remove = dropMovie;
+  forget = id => del('seen', id);
+  async awake(on) { try { if (on) this.lock ??= await navigator.wakeLock?.request('screen'); else { await this.lock?.release(); this.lock = null; } } catch { this.lock = null; } }
+}
