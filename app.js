@@ -38,7 +38,7 @@ async function home() {
     movies.length ? h('div', { class: 'stack' }, h('h1', {}, 'Your movies'), h('div', { class: 'movies' }, movies.map(m => h('button', { class: 'movie', onclick: () => watch(m) }, h('img', { src: url(m.poster), alt: '' }), h('span', {}, m.title, h('small', {}, howLong(m.seconds)))))))
       : h('div', { class: 'stack mid' }, h('div', { class: 'gap' }), h('img', { class: 'hero', src: 'icons/hero.svg', alt: '' }), h('h1', {}, 'All those videos, one lovely movie'), h('p', { class: 'soft' }, 'Kinfilm finds the faces, giggles and little voices in your videos and puts the best bits together.')),
     h('div', { class: 'grow gap' }),
-    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : 'Make a movie'), !engine.canScan && h('p', { class: 'soft small mid' }, 'Add as many videos as you like, a whole month or more. Kinfilm picks the good parts.'), toHomeScreen(), lock()));
+    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : 'Make a movie'), !engine.canScan && h('p', { class: 'soft small mid' }, `Start with 10 or 20 videos and add more while it works. Your ${device} copies them before the gallery closes. Nothing is uploaded.`), toHomeScreen(), lock()));
 }
 
 // iPhones and iPads keep an app's movies safe only once it is on the Home Screen,
@@ -65,20 +65,30 @@ async function start() {
   if (engine.canScan) return engine.choose({ h, show, bar, home, go: gather, lock });
   const files = await engine.pick(); if (files.length) gather(await engine.adopt(files));
 }
+// More videos on top of the ones already here. iPhones hand a batch over only when
+// every video in it is ready, so small batches get the work started sooner.
+async function addMore() {
+  const have = new Set(S.clips.map(c => c.id)), more = (await engine.adopt(await engine.pick())).filter(c => !have.has(c.id)); S.clips = [...S.clips, ...more]; return more.filter(c => !c.rec && !c.bad);
+}
 async function gather(clips) {
-  S.clips = clips; const todo = clips.filter(c => !c.rec && !c.bad); if (todo.length) await watching(todo); if (S.clips.some(c => c.rec)) review(); else if (!S.paused) { toast('Those files didn’t have any video this phone can open.'); home(); } S.paused = false;
+  S.clips = clips; const todo = clips.filter(c => !c.rec && !c.bad); if (todo.length) await watching(todo); if (S.clips.some(c => c.rec)) review(); else if (!S.paused) { toast(`Those files didn’t have any video this ${device} can open.`); home(); } S.paused = false;
 }
 async function watching(todo) {
   const ctl = new AbortController(), t0 = Date.now(), R = 97, C = 2 * Math.PI * R;
-  const ring = h('div', { class: 'ring' }), face = h('img', { alt: '', src: '' }), title = h('h1', {}, 'Watching your videos'), line = h('p', { class: 'soft', 'aria-live': 'polite' }, 'Getting ready…'), left = h('p', { class: 'soft small' }, '\u00a0');
+  const ring = h('div', { class: 'ring' }), face = h('img', { alt: '', src: '' }), title = h('h1', {}, 'Analyzing your videos'), line = h('p', { class: 'soft', 'aria-live': 'polite' }, 'Getting ready…'), left = h('p', { class: 'soft small' }, '\u00a0');
   ring.innerHTML = `<svg viewBox="0 0 208 208"><circle cx="104" cy="104" r="${R}"/><circle cx="104" cy="104" r="${R}" stroke-dasharray="${C}" stroke-dashoffset="${C}"/></svg>`; ring.append(h('div', { class: 'face' }, face)); const arc = ring.querySelectorAll('circle')[1];
-  let smiles = 0, giggles = 0;
-  show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), ring, h('div', {}), title, line, left), h('div', { class: 'stack foot' }, h('p', { class: 'note mid' }, engine.background ? 'You can close the app. It will tell you when it’s ready.' : 'Please keep this screen open. If you have to stop, it will remember where it was.'), h('button', { class: 'btn plain', onclick: () => { S.paused = true; ctl.abort(); } }, 'Stop for now')));
+  let smiles = 0, giggles = 0, adding = null, before = 0, total = todo.length; const queue = [];
+  const plus = !engine.canScan && h('button', { class: 'btn slim', onclick: async () => { if (adding) return; adding = addMore().catch(() => []); const got = await adding; adding = null; queue.push(...got); total += got.length; if (got.length) toast(`${got.length} more added`); } }, svg(I.plus), 'Add more videos');
+  show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), ring, h('div', {}), title, line, left), h('div', { class: 'stack' }, h('p', { class: 'note mid' }, engine.background ? 'You can close the app. It will tell you when it’s ready.' : 'Please keep this screen open. If you have to stop, it will remember where it was.'), h('div', { class: plus ? 'pair' : '' }, h('button', { class: 'btn plain', onclick: () => { S.paused = true; ctl.abort(); } }, 'Stop for now'), plus), lock()));
   await engine.awake?.(true); const back = () => document.visibilityState === 'visible' && engine.awake?.(true); document.addEventListener('visibilitychange', back);
   try {
-    await engine.measure(todo, { signal: ctl.signal,
-      progress: (p, done, total) => { arc.setAttribute('stroke-dashoffset', C * (1 - p)); line.textContent = `${Math.min(total, done + 1)} of ${total}`; const s = (Date.now() - t0) / 1000; if (p > 0.04 && s > 6) { const r = s / p - s; left.textContent = r < 50 ? 'Less than a minute left' : `About ${Math.max(1, Math.round(r / 60))} minute${r >= 90 ? 's' : ''} left`; } },
+    for (let batch = todo; batch.length && !S.paused; batch = queue.splice(0)) {
+    await engine.measure(batch, { signal: ctl.signal,
+      progress: (q, done) => { const p = Math.min(1, (before + q * batch.length) / total); arc.setAttribute('stroke-dashoffset', C * (1 - p)); line.textContent = `${Math.min(total, before + done + 1)} of ${total}`; const s = (Date.now() - t0) / 1000; if (p > 0.04 && s > 6) { const r = s / p - s; left.textContent = r < 50 ? 'Less than a minute left' : `About ${Math.max(1, Math.round(r / 60))} minute${r >= 90 ? 's' : ''} left`; } },
       each: c => { if (!c.rec) return; if (c.thumb) { face.src = url(c.thumb); face.style.animation = 'none'; void face.offsetWidth; face.style.animation = ''; } if (Math.max(...c.rec.happy) > 0.6) smiles++; if (Math.max(...c.rec.laugh) > 0.25) giggles++; if (smiles + giggles) title.textContent = [smiles && `${smiles} smile${smiles > 1 ? 's' : ''}`, giggles && `${giggles} giggle${giggles > 1 ? 's' : ''}`].filter(Boolean).join(' and ') + ' so far'; } });
+    before += batch.length;
+    if (adding && !S.paused) { line.textContent = 'Waiting for the videos you’re adding…'; left.textContent = '\u00a0'; await Promise.race([adding, new Promise(ok => ctl.signal.addEventListener('abort', ok, { once: true }))]); await 0; }
+    }
   } finally { document.removeEventListener('visibilitychange', back); await engine.awake?.(false); }
   if (S.paused) S.clips = S.clips.filter(c => c.rec);
 }
@@ -101,7 +111,7 @@ function review() {
     sizes.length > 0 && h('div', { class: 'chips', role: 'group', 'aria-label': 'How long' }, [...sizes, [0, 'All the best']].map(([s, t]) => h('button', { 'aria-pressed': String(S.seconds === s), onclick: () => { S.seconds = s; review(); } }, t))),
     [...groups].map(([k, ms]) => [h('div', { class: 'month' }, h('h2', {}, k)), h('div', { class: 'grid' }, ms.map(m => tile(m.id, m)))]).flat(),
     leftN ? h('details', { open: opened }, h('summary', {}, `Left out (${leftN})`), Object.entries(p.left).map(([w, ids]) => [h('div', { class: 'month' }, h('span', { class: 'soft' }, WHY[w])), h('div', { class: 'grid' }, ids.slice(0, 120).map(id => tile(id)))])) : null,
-    h('div', { class: 'grow' }), h('div', { class: 'foot' }, h('button', { class: 'btn main', disabled: !p.moments.length, onclick: () => make(p) }, 'Make my movie')));
+    h('div', { class: 'grow' }), h('div', { class: 'foot' }, h('button', { class: 'btn main', disabled: !p.moments.length, onclick: () => make(p) }, 'Make my movie'), !engine.canScan && h('button', { class: 'btn plain', onclick: async () => { const n = S.clips.length; await addMore(); if (S.clips.length > n) gather(S.clips); } }, svg(I.plus), 'Add more videos')));
   scrollTo(0, y);
 }
 function flip(id, add) { if (add) { S.keep.add(id); S.out.delete(id); } else { S.out.add(id); S.keep.delete(id); } said[id] = add ? 'keep' : 'out'; put('prefs', 'said', said); review(); toast(add ? 'Added' : 'Left out from now on. It’s at the bottom if you change your mind.'); }
