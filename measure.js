@@ -50,7 +50,8 @@ async function lookTimes(track, dur) {
 
 const r2 = a => Array.from(a, v => Math.round(v * 100) / 100);
 
-export async function measure(file, { stop, progress } = {}) {
+// peek(blob): asks for a quick picture before the real work starts, so there is something to look at.
+export async function measure(file, { stop, progress, peek } = {}) {
   await load();
   const input = new Input({ source: sourceOf(file), formats: ALL_FORMATS });
   try {
@@ -58,6 +59,7 @@ export async function measure(file, { stop, progress } = {}) {
     if (!video) return { error: 'no-video' };
     if (!await video.canDecode()) return { error: 'cannot-play' };
     const dur = await video.computeDuration({ metadataOnly: true }), W = await video.getDisplayWidth(), H = await video.getDisplayHeight();
+    if (peek) try { const z = Math.min(1, 480 / Math.max(W, H)), shot = await new CanvasSink(video, { width: Math.round(W * z), height: Math.round(H * z), fit: 'fill' }).getCanvas(await video.getFirstTimestamp()); const b = await shot?.canvas.convertToBlob?.({ type: 'image/jpeg', quality: 0.8 }); if (b) peek(b); } catch {}
     let snd = null, sound = null;
     for (const a of await input.getAudioTracks()) if (await a.canDecode()) { snd = a; break; }
     if (snd) { const pcm = await listen(snd, stop); if (!pcm) return { error: 'stopped' }; sound = await hear(pcm); }

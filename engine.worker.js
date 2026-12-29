@@ -9,7 +9,7 @@ onmessage = async ({ data: q }) => {
   const progress = p => { const t = performance.now(); if (t - last > 120 || p >= 1) { last = t; say({ progress: p }); } };
   try {
     if (q.do === 'check') say({ done: { browser: await browserLocked(), tools: await fetch('https://lock-test.invalid/').then(() => false, e => /Kinfilm/.test(e.message)) && !self.XMLHttpRequest && !self.WebSocket } });
-    else if (q.do === 'measure') say({ done: await measure(q.file, { stop, progress }) });
+    else if (q.do === 'measure') say({ done: await measure(q.file, { stop, progress, peek: q.peek && (b => say({ peek: b })) }) });
     else if (q.do === 'film') {
       let dir, h; try { if (q.memory) throw 0; dir = await (await navigator.storage.getDirectory()).getDirectoryHandle('movies', { create: true }); h = await (await dir.getFileHandle(q.name, { create: true })).createSyncAccessHandle(); } catch { h = null; }
       if (!h) {                                 // no private folder here (a Private tab, say): build it in memory instead

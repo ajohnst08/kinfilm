@@ -40,7 +40,7 @@ export class WebEngine {
   async #worker() {
     let w; try { w = await this.#start(true); this.locked = true; } catch (e) { this.why = e.message; console.warn('Starting without the inherited lock', e); w = await this.#start(false); this.locked = false; }   // guard.js still applies
     w.busy = 0;
-    w.onmessage = ({ data: m }) => { const j = this.#jobs.get(m.id); if (!j) return; if ('progress' in m) return j.progress?.(m.progress); this.#jobs.delete(m.id); w.busy = 0; m.failed ? j.no(Object.assign(new Error(m.failed), { detail: m.stack })) : j.ok(m.done); };
+    w.onmessage = ({ data: m }) => { const j = this.#jobs.get(m.id); if (!j) return; if ('progress' in m) return j.progress?.(m.progress); if ('peek' in m) return j.peek?.(m.peek); this.#jobs.delete(m.id); w.busy = 0; m.failed ? j.no(Object.assign(new Error(m.failed), { detail: m.stack })) : j.ok(m.done); };
     w.onerror = e => { e.preventDefault?.(); for (const [id, j] of this.#jobs) if (j.w === w) { this.#jobs.delete(id); j.no(new Error('worker-died')); } w.terminate(); this.#pool = this.#pool.filter(x => x !== w); };
     this.#pool.push(w); return w;
   }
@@ -51,18 +51,18 @@ export class WebEngine {
     try { const c = await this.#start(false); r.proven = await new Promise(ok => { c.onmessage = ({ data }) => ok(data.done?.browser === false); setTimeout(ok, 5000, false); c.postMessage({ do: 'check', id: 0 }); }); c.terminate(); } catch { r.proven = false; }
     return r;
   }
-  #run(w, msg, progress, signal) {
-    return new Promise((ok, no) => { const id = ++this.#n; w.busy = id; this.#jobs.set(id, { ok, no, progress, w }); signal?.addEventListener('abort', () => w.postMessage({ do: 'stop', id }), { once: true }); w.postMessage({ ...msg, id }); });
+  #run(w, msg, progress, signal, peek) {
+    return new Promise((ok, no) => { const id = ++this.#n; w.busy = id; this.#jobs.set(id, { ok, no, progress, peek, w }); signal?.addEventListener('abort', () => w.postMessage({ do: 'stop', id }), { once: true }); w.postMessage({ ...msg, id }); });
   }
   // Watches every clip that hasn't been seen, two at a time where the phone can.
-  async measure(clips, { each, progress, signal }) {
-    const todo = clips.filter(c => !c.rec && !c.bad), total = todo.length, part = new Map(); let done = 0;
+  async measure(clips, { each, now, progress, signal }) {
+    const todo = clips.filter(c => !c.rec && !c.bad), total = todo.length, part = new Map(); let done = 0, first = !!now;
     const tell = () => progress?.((done + [...part.values()].reduce((a, b) => a + b, 0)) / Math.max(1, total), done, total);
     const lane = async () => {
       let w = this.#pool.find(x => !x.busy) ?? await this.#worker(); w.busy = -1;
       while (todo.length && !signal?.aborted) {
-        const c = todo.shift(); let r;
-        try { r = await this.#run(w, { do: 'measure', file: this.#files.get(c.id) }, p => { part.set(c.id, p); tell(); }, signal); }
+        const c = todo.shift(), peek = first; let r; first = false;
+        try { r = await this.#run(w, { do: 'measure', file: this.#files.get(c.id), peek }, p => { part.set(c.id, p); tell(); }, signal, b => now({ id: c.id, thumb: b })); }
         catch (e) { r = { error: e.message }; if (e.message === 'worker-died') w = await this.#worker(); console.warn(c.name, e.message, e.detail); }
         part.delete(c.id); if (r.error === 'stopped') break;
         if (r.rec) { c.rec = { ...r.rec, id: c.id }; c.thumb = r.thumb; await put('seen', c.id, { rec: r.rec, thumb: r.thumb }); }
