@@ -37,7 +37,7 @@ async function home() {
     movies.length ? h('div', { class: 'stack' }, h('h1', {}, 'Your movies'), h('div', { class: 'movies' }, movies.map(m => h('button', { class: 'movie', onclick: () => watch(m) }, h('img', { src: url(m.poster), alt: '' }), h('span', {}, m.title, h('small', {}, howLong(m.seconds)))))))
       : h('div', { class: 'stack mid' }, h('div', { class: 'gap' }), h('img', { class: 'hero', src: 'icons/hero.svg', alt: '' }), h('h1', {}, 'All those videos, one lovely movie'), h('p', { class: 'soft' }, 'Kinfilm finds the faces, giggles and little voices in your videos and puts the best bits together.')),
     h('div', { class: 'grow gap' }), await tip(),
-    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : engine.canScan ? 'Make a movie' : 'Choose videos'), lock()));
+    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : 'Make a movie'), !engine.canScan && h('p', { class: 'soft small mid' }, 'Add as many videos as you like, a whole month or more. Kinfilm picks the good parts.'), lock()));
 }
 
 // iPhones keep an app's movies safe only once it is on the Home Screen.
