@@ -22,6 +22,7 @@ const show = (...kids) => {
 };
 const url = b => { if (typeof b === 'string' || !b) return b ?? ''; const u = URL.createObjectURL(b); S.urls.push(u); return u; };
 const ipad = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), device = ipad ? 'iPad' : 'phone';   // iPads say they are Macs
+const tryFolder = !engine.canScan && new URLSearchParams(location.search).has('folder');   // on trial: only at the address ending in ?folder
 const toast = t => { toastEl.textContent = t; toastEl.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => toastEl.classList.remove('on'), 3800); };
 const howLong = s => { s = Math.round(s); return s < 60 ? `${s} seconds` : s < 600 ? `${Math.floor(s / 60)} min ${s % 60 ? `${s % 60} sec` : ''}`.trim() : `${Math.round(s / 60)} minutes`; };
 const month = t => new Date(t).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
@@ -38,7 +39,7 @@ async function home() {
     movies.length ? h('div', { class: 'stack' }, h('h1', {}, 'Your movies'), h('div', { class: 'movies' }, movies.map(m => h('button', { class: 'movie', onclick: () => watch(m) }, h('img', { src: url(m.poster), alt: '' }), h('span', {}, m.title, h('small', {}, howLong(m.seconds)))))))
       : h('div', { class: 'stack mid' }, h('div', { class: 'gap' }), h('img', { class: 'hero', src: 'icons/hero.svg', alt: '' }), h('h1', {}, 'All those videos, one lovely movie'), h('p', { class: 'soft' }, 'Kinfilm finds the faces, giggles and little voices in your videos and puts the best bits together.')),
     h('div', { class: 'grow gap' }),
-    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : 'Make a movie'), !engine.canScan && h('p', { class: 'soft small mid' }, `Start with 10 or 20 videos and add more while it works. Your ${device} copies them before the gallery closes. Nothing is uploaded.`), toHomeScreen(), lock()));
+    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : 'Make a movie'), tryFolder && h('button', { class: 'btn', onclick: () => start(true) }, 'Choose a folder'), !engine.canScan && h('p', { class: 'soft small mid' }, `Start with 10 or 20 videos and add more while it works. Your ${device} copies them before the gallery closes. Nothing is uploaded.`), toHomeScreen(), lock()));
 }
 
 // iPhones and iPads keep an app's movies safe only once it is on the Home Screen,
@@ -60,10 +61,10 @@ function settings() {
 }
 
 // --- gather
-async function start() {
+async function start(folder) {
   navigator.storage?.persist?.();
   if (engine.canScan) return engine.choose({ h, show, bar, home, go: gather, lock });
-  const files = await engine.pick(); if (files.length) gather(await engine.adopt(files));
+  const files = await engine.pick(folder === true); if (files.length) gather(await engine.adopt(files)); else if (folder === true) toast('No videos found in that folder.');
 }
 // More videos on top of the ones already here. iPhones hand a batch over only when
 // every video in it is ready, so small batches get the work started sooner.

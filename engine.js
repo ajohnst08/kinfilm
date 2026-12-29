@@ -11,11 +11,13 @@ export class WebEngine {
     return old ? 'old' : null;
   }
   // --- choosing videos
-  pick() {
+  // folder: a whole folder from Files. Safari opens those where they are, while
+  // videos from the gallery are each prepared and copied before it lets go of them.
+  pick(folder = false) {
     return new Promise(ok => {
-      const i = document.createElement('input'); i.type = 'file'; i.accept = 'video/*'; i.multiple = true; i.hidden = true; document.body.append(i);
+      const i = document.createElement('input'); i.type = 'file'; i.accept = 'video/*'; i.multiple = true; i.webkitdirectory = folder; i.hidden = true; document.body.append(i);
       i.onchange = () => { ok([...i.files]); i.remove(); }; i.oncancel = () => { ok([]); i.remove(); }; i.click();
-    }).then(fs => fs.filter(f => f.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm|mkv)$/i.test(f.name)));
+    }).then(fs => fs.filter(f => f.type.startsWith('video/') || /\.(mp4|mov|m4v|3gp|webm|mkv)$/i.test(f.name)).filter(f => !f.name.startsWith('.')));
   }
   async adopt(files) {                          // -> [{ id, name, rec?, thumb? }]
     const out = [];
