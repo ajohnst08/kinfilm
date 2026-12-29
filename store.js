@@ -13,4 +13,4 @@ export const keyOf = f => `${f.name}|${f.size}`;
 const dir = async () => (await navigator.storage.getDirectory()).getDirectoryHandle('movies', { create: true });
 export const movieFile = async m => m.blob ?? (await (await dir()).getFileHandle(m.file)).getFile();
 export const dropMovie = async m => { await del('movies', m.id); if (!m.blob) await dir().then(d => d.removeEntry(m.file)).catch(() => {}); };
-export const room = async () => { const e = await navigator.storage?.estimate?.() ?? {}; return (e.quota ?? 0) - (e.usage ?? 0); };
+export const room = async () => { const e = await navigator.storage?.estimate?.().catch(() => null) ?? {}; return (e.quota ?? 0) - (e.usage ?? 0); };

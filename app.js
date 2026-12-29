@@ -21,30 +21,36 @@ const show = (...kids) => {
   S.urls = S.urls.filter(u => used.has(u) || (URL.revokeObjectURL(u), false));
 };
 const url = b => { if (typeof b === 'string' || !b) return b ?? ''; const u = URL.createObjectURL(b); S.urls.push(u); return u; };
+const ipad = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1), device = ipad ? 'iPad' : 'phone';   // iPads say they are Macs
 const toast = t => { toastEl.textContent = t; toastEl.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => toastEl.classList.remove('on'), 3800); };
 const howLong = s => { s = Math.round(s); return s < 60 ? `${s} seconds` : s < 600 ? `${Math.floor(s / 60)} min ${s % 60 ? `${s % 60} sec` : ''}`.trim() : `${Math.round(s / 60)} minutes`; };
 const month = t => new Date(t).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
-const lock = () => h('p', { class: 'lock' }, svg(I.lock), 'Your videos never leave this phone.');
+const lock = () => h('p', { class: 'lock' }, svg(I.lock), `Your videos never leave this ${device}.`);
 const bar = (back, right) => (S.back = back ?? null, h('div', { class: 'bar' }, back ? h('button', { class: 'icon', 'aria-label': 'Back', onclick: back }, svg(I.back)) : h('div', { class: 'brand' }, h('img', { src: 'icons/icon.svg', alt: '' }), 'Kinfilm'), right ?? h('span')));
 
 // --- home
 async function home() {
   S.back = null;
   const why = await engine.check(), movies = why ? [] : await engine.movies();
-  if (why) return show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), h('h1', {}, why === 'old' ? 'This phone needs an update first' : 'Please open the secure link'), h('p', { class: 'soft' }, why === 'old' ? 'On an iPhone, open Settings, then General, then Software Update, and install iOS 26 or later. Then come back here.' : 'The address should start with https.')));
+  if (why) return show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), h('h1', {}, why === 'old` ? `This ${device} needs an update first` : `Please open the secure link'), h('p', { class: 'soft' }, why === 'old' ? 'On an iPhone or iPad, open Settings, then General, then Software Update, and install version 26 or later. Then come back here.' : 'The address should start with https.')));
   const gear = h('button', { class: 'pill', onclick: settings }, S.child.name ? S.child.name : 'Add a birthday');
   show(bar(null, gear),
     movies.length ? h('div', { class: 'stack' }, h('h1', {}, 'Your movies'), h('div', { class: 'movies' }, movies.map(m => h('button', { class: 'movie', onclick: () => watch(m) }, h('img', { src: url(m.poster), alt: '' }), h('span', {}, m.title, h('small', {}, howLong(m.seconds)))))))
       : h('div', { class: 'stack mid' }, h('div', { class: 'gap' }), h('img', { class: 'hero', src: 'icons/hero.svg', alt: '' }), h('h1', {}, 'All those videos, one lovely movie'), h('p', { class: 'soft' }, 'Kinfilm finds the faces, giggles and little voices in your videos and puts the best bits together.')),
-    h('div', { class: 'grow gap' }), await tip(),
-    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : 'Make a movie'), !engine.canScan && h('p', { class: 'soft small mid' }, 'Add as many videos as you like, a whole month or more. Kinfilm picks the good parts.'), lock()));
+    h('div', { class: 'grow gap' }),
+    h('div', { class: 'stack foot' }, h('button', { class: 'btn main', onclick: start }, movies.length ? 'Make a new movie' : 'Make a movie'), !engine.canScan && h('p', { class: 'soft small mid' }, 'Add as many videos as you like, a whole month or more. Kinfilm picks the good parts.'), toHomeScreen(), lock()));
 }
 
-// iPhones keep an app's movies safe only once it is on the Home Screen.
-async function tip() {
-  const iphone = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  if (!iphone || navigator.standalone || await get('prefs', 'tipped')) return null;
-  const e = h('div', { class: 'note tip' }, h('div', {}, h('b', {}, 'Keep Kinfilm on your phone'), 'Tap Share (it may be under the three dots), then Add to Home Screen. Open it from there next time.'), h('button', { onclick: async () => { await put('prefs', 'tipped', true); e.remove(); } }, 'OK')); return e;
+// iPhones and iPads keep an app's movies safe only once it is on the Home Screen,
+// and what was made in Safari doesn't move there, so it's offered from the start.
+function toHomeScreen() {
+  if (navigator.standalone || !(ipad || /iPhone/.test(navigator.userAgent))) return null;
+  return h('button', { class: 'btn plain', onclick: () => {
+    const d = h('dialog', { 'aria-label': 'Add to Home Screen' }, h('div', { class: 'in stack' }, h('h2', {}, 'Add Kinfilm to your Home Screen'), h('p', { class: 'soft' }, 'It opens like any other app and keeps your movies in one place.'),
+      h('ol', { class: 'steps' }, h('li', {}, h('span', {}, 'Tap Share ', svg(I.share), ' in Safari. If you don’t see it, tap the three dots first.')), h('li', {}, h('span', {}, 'Scroll down and choose Add to Home Screen.')), h('li', {}, h('span', {}, 'From then on, open Kinfilm from its new icon.'))),
+      h('p', { class: 'soft small' }, 'Movies you’ve already made here stay in Safari, so save those to Photos first.'), h('button', { class: 'btn', onclick: () => d.close() }, 'Got it')));
+    d.addEventListener('close', () => d.remove()); d.addEventListener('click', e => e.target === d && d.close()); document.body.append(d); d.showModal();
+  } }, svg(I.plus), 'Add to Home Screen');
 }
 function settings() {
   const n = h('input', { type: 'text', value: S.child.name ?? '', autocomplete: 'off', maxLength: 24 }), b = h('input', { type: 'date', value: S.child.birth ?? '' });
@@ -119,12 +125,12 @@ async function making(p, meta) {
   await engine.awake?.(true); let p0 = null;
   try {
     const m = await engine.film(p, meta, { signal: ctl.signal, progress: x => { p0 ??= x; meter.textContent = `${Math.round(x * 100)}%`; const s = (Date.now() - t0) / 1000; if (x - p0 > 0.04 && s > 6) { const r = s / (x - p0) * (1 - x); left.textContent = r < 50 ? 'Nearly there' : `About ${Math.round(r / 60) || 1} min left`; } } }); watch(m, true);
-  } catch (e) { console.warn(e, e.detail); p ? review() : home(); toast(e.message === 'stopped' ? 'Stopped' : e.message === 'no-room' ? 'Not enough free space on this phone for that movie. Try a shorter one.' : 'Something went wrong making the movie. Please try again.'); } finally { await engine.awake?.(false); }
+  } catch (e) { console.warn(e, e.detail); p ? review() : home(); toast(e.message === 'stopped' ? 'Stopped' : e.message === 'no-room' ? `Not enough free space on this ${device} for that movie. Try a shorter one.` : 'Something went wrong making the movie. Please try again.'); } finally { await engine.awake?.(false); }
 }
 async function watch(m, fresh) {
   const u = await engine.movieURL(m); let sure = false; if (u.startsWith('blob:')) S.urls.push(u);
   const rm = h('button', { class: 'btn plain', onclick: async () => { if (!sure) { sure = true; rm.textContent = 'Tap again to delete this movie'; return; } await engine.remove(m); toast('Movie deleted. Your videos are untouched.'); home(); } }, 'Delete this movie');
-  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), h('button', { class: 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), 'Save or share'), h('p', { class: 'soft small mid' }, engine.background ? 'It’s saved to your gallery too, in a folder called Kinfilm.' : 'To keep it with your photos, choose Save Video.'), rm));
+  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), h('button', { class: 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), 'Save or share'), h('p', { class: 'soft small mid' }, engine.background ? 'It’s saved to your gallery too, in a folder called Kinfilm.' : m.blob ? 'Save it before you close this page. It can’t be kept here, which usually means this is a Private tab. Choose Save Video.' : 'To keep it with your photos, choose Save Video.'), rm));
 }
 
 window.__yl = { S, engine, gather, review, home, current };   // for testing

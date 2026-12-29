@@ -7,7 +7,7 @@ export class WebEngine {
 
   async check() {
     if (!window.isSecureContext) return 'insecure';
-    const old = !('VideoDecoder' in window) || !('AudioDecoder' in window) || !('AudioEncoder' in window) || !('OffscreenCanvas' in window) || !navigator.storage?.getDirectory;
+    const old = !('VideoDecoder' in window) || !('AudioDecoder' in window) || !('AudioEncoder' in window) || !('OffscreenCanvas' in window);
     return old ? 'old' : null;
   }
   // --- choosing videos
@@ -32,7 +32,7 @@ export class WebEngine {
     const at = new URL('./engine.worker.js', import.meta.url).href, blob = locked && URL.createObjectURL(new Blob([`import ${JSON.stringify(at)};`], { type: 'text/javascript' }));
     return new Promise((ok, no) => {
       const w = new Worker(blob || at, { type: 'module' }), late = setTimeout(() => { w.terminate(); no(new Error('worker-slow')); }, 20000);
-      w.onerror = e => { e.preventDefault?.(); clearTimeout(late); w.terminate(); no(new Error('worker-start')); }; w.onmessage = ({ data }) => { if (data.ready) { clearTimeout(late); if (blob) URL.revokeObjectURL(blob); ok(w); } };
+      w.onerror = e => { e.preventDefault?.(); clearTimeout(late); w.terminate(); no(new Error(`worker-start ${e.message ?? ''}`.trim())); }; w.onmessage = ({ data }) => { if (data.ready) { clearTimeout(late); if (blob) URL.revokeObjectURL(blob); ok(w); } };
     });
   }
   async #worker() {
@@ -42,7 +42,13 @@ export class WebEngine {
     w.onerror = e => { e.preventDefault?.(); for (const [id, j] of this.#jobs) if (j.w === w) { this.#jobs.delete(id); j.no(new Error('worker-died')); } w.terminate(); this.#pool = this.#pool.filter(x => x !== w); };
     this.#pool.push(w); return w;
   }
-  async lockCheck() { const w = this.#pool.find(x => !x.busy) ?? await this.#worker(); return this.#run(w, { do: 'check' }); }
+  // `proven`: the same question put to a worker started without the lock has to
+  // come back "open", or a "locked" answer would mean nothing on this browser.
+  async lockCheck() {
+    const w = this.#pool.find(x => !x.busy) ?? await this.#worker(), r = await this.#run(w, { do: 'check' }); w.busy = 0;
+    try { const c = await this.#start(false); r.proven = await new Promise(ok => { c.onmessage = ({ data }) => ok(data.done?.browser === false); setTimeout(ok, 5000, false); c.postMessage({ do: 'check', id: 0 }); }); c.terminate(); } catch { r.proven = false; }
+    return r;
+  }
   #run(w, msg, progress, signal) {
     return new Promise((ok, no) => { const id = ++this.#n; w.busy = id; this.#jobs.set(id, { ok, no, progress, w }); signal?.addEventListener('abort', () => w.postMessage({ do: 'stop', id }), { once: true }); w.postMessage({ ...msg, id }); });
   }
