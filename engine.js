@@ -26,12 +26,23 @@ export class WebEngine {
   clipURL(id) { const f = this.#files.get(id); return f ? URL.createObjectURL(f) : null; }
 
   // --- workers
-  #worker() {
-    const w = new Worker(new URL('./engine.worker.js', import.meta.url), { type: 'module' }); w.busy = 0;
+  // Started from a blob so it inherits this page's lock: a worker loaded from an
+  // address of its own would not be covered by it.
+  #start(locked) {
+    const at = new URL('./engine.worker.js', import.meta.url).href, blob = locked && URL.createObjectURL(new Blob([`import ${JSON.stringify(at)};`], { type: 'text/javascript' }));
+    return new Promise((ok, no) => {
+      const w = new Worker(blob || at, { type: 'module' }), late = setTimeout(() => { w.terminate(); no(new Error('worker-slow')); }, 20000);
+      w.onerror = e => { e.preventDefault?.(); clearTimeout(late); w.terminate(); no(new Error('worker-start')); }; w.onmessage = ({ data }) => { if (data.ready) { clearTimeout(late); if (blob) URL.revokeObjectURL(blob); ok(w); } };
+    });
+  }
+  async #worker() {
+    let w; try { w = await this.#start(true); this.locked = true; } catch (e) { console.warn('Starting without the inherited lock', e); w = await this.#start(false); this.locked = false; }   // guard.js still applies
+    w.busy = 0;
     w.onmessage = ({ data: m }) => { const j = this.#jobs.get(m.id); if (!j) return; if ('progress' in m) return j.progress?.(m.progress); this.#jobs.delete(m.id); w.busy = 0; m.failed ? j.no(Object.assign(new Error(m.failed), { detail: m.stack })) : j.ok(m.done); };
     w.onerror = e => { e.preventDefault?.(); for (const [id, j] of this.#jobs) if (j.w === w) { this.#jobs.delete(id); j.no(new Error('worker-died')); } w.terminate(); this.#pool = this.#pool.filter(x => x !== w); };
     this.#pool.push(w); return w;
   }
+  async lockCheck() { const w = this.#pool.find(x => !x.busy) ?? await this.#worker(); return this.#run(w, { do: 'check' }); }
   #run(w, msg, progress, signal) {
     return new Promise((ok, no) => { const id = ++this.#n; w.busy = id; this.#jobs.set(id, { ok, no, progress, w }); signal?.addEventListener('abort', () => w.postMessage({ do: 'stop', id }), { once: true }); w.postMessage({ ...msg, id }); });
   }
@@ -40,11 +51,11 @@ export class WebEngine {
     const todo = clips.filter(c => !c.rec && !c.bad), total = todo.length, part = new Map(); let done = 0;
     const tell = () => progress?.((done + [...part.values()].reduce((a, b) => a + b, 0)) / Math.max(1, total), done, total);
     const lane = async () => {
-      let w = this.#pool.find(x => !x.busy) ?? this.#worker(); w.busy = -1;
+      let w = this.#pool.find(x => !x.busy) ?? await this.#worker(); w.busy = -1;
       while (todo.length && !signal?.aborted) {
         const c = todo.shift(); let r;
         try { r = await this.#run(w, { do: 'measure', file: this.#files.get(c.id) }, p => { part.set(c.id, p); tell(); }, signal); }
-        catch (e) { r = { error: e.message }; if (e.message === 'worker-died') w = this.#worker(); console.warn(c.name, e.message, e.detail); }
+        catch (e) { r = { error: e.message }; if (e.message === 'worker-died') w = await this.#worker(); console.warn(c.name, e.message, e.detail); }
         part.delete(c.id); if (r.error === 'stopped') break;
         if (r.rec) { c.rec = { ...r.rec, id: c.id }; c.thumb = r.thumb; await put('seen', c.id, { rec: r.rec, thumb: r.thumb }); }
         else { c.bad = r.error; if (r.error === 'no-video' || r.error === 'cannot-play') await put('seen', c.id, { bad: r.error }); }
@@ -56,7 +67,7 @@ export class WebEngine {
   }
   async film(plan, meta, { progress, signal }) {
     const id = `m${Date.now()}`, name = `${id}.mp4`, need = plan.seconds * 1.6e6, free = await room(); if (free && free < need * 0.6) throw new Error('no-room');
-    while (this.#pool.length > 1) this.#pool.pop().terminate(); const w = this.#pool.find(x => !x.busy) ?? this.#worker();
+    while (this.#pool.length > 1) this.#pool.pop().terminate(); const w = this.#pool.find(x => !x.busy) ?? await this.#worker();
     const r = await this.#run(w, { do: 'film', name, moments: plan.moments.map(m => ({ id: m.id, file: this.#files.get(m.id), a: m.a, b: m.b, turn: m.turn ?? 0, title: m.title, sub: m.sub })), options: { tall: plan.tall, best: free && free < need * 1.3 ? 720 : 1080 } }, progress, signal);
     if (r.error) throw new Error(r.error);
     const m = { id, file: name, made: Date.now(), seconds: r.seconds, ...meta }; await put('movies', id, m); return m;
