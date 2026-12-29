@@ -6,9 +6,7 @@ const ours = u => { try { const x = new URL(typeof u === 'object' && 'url' in u 
 self.fetch = (u, o) => ours(u) ? real(u, o) : Promise.reject(new TypeError('Kinfilm does not use the internet'));
 for (const k of ['XMLHttpRequest', 'WebSocket', 'WebSocketStream', 'WebTransport', 'EventSource', 'RTCPeerConnection', 'importScripts']) try { Object.defineProperty(self, k, { value: undefined, configurable: false, writable: false }); } catch {}
 
-// Is the browser's own lock on? Asks for an address that cannot exist, so
-// nobody is contacted either way, and listens for the browser refusing.
-export const browserLocked = () => new Promise(ok => {
-  const t = setTimeout(() => ok(false), 4000); self.addEventListener('securitypolicyviolation', () => { clearTimeout(t); ok(true); }, { once: true });
-  real('https://lock-test.invalid/', { mode: 'no-cors' }).catch(() => {});
-});
+// Is the browser's own lock on? The lock forbids connecting to anything but the
+// app's own files, and that includes a "data:" address, which is only text held
+// on this device. So this contacts nobody: it works only when there is no lock.
+export const browserLocked = () => real('data:text/plain,open').then(() => false, () => true);

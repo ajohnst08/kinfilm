@@ -36,7 +36,7 @@ export class WebEngine {
     });
   }
   async #worker() {
-    let w; try { w = await this.#start(true); this.locked = true; } catch (e) { console.warn('Starting without the inherited lock', e); w = await this.#start(false); this.locked = false; }   // guard.js still applies
+    let w; try { w = await this.#start(true); this.locked = true; } catch (e) { this.why = e.message; console.warn('Starting without the inherited lock', e); w = await this.#start(false); this.locked = false; }   // guard.js still applies
     w.busy = 0;
     w.onmessage = ({ data: m }) => { const j = this.#jobs.get(m.id); if (!j) return; if ('progress' in m) return j.progress?.(m.progress); this.#jobs.delete(m.id); w.busy = 0; m.failed ? j.no(Object.assign(new Error(m.failed), { detail: m.stack })) : j.ok(m.done); };
     w.onerror = e => { e.preventDefault?.(); for (const [id, j] of this.#jobs) if (j.w === w) { this.#jobs.delete(id); j.no(new Error('worker-died')); } w.terminate(); this.#pool = this.#pool.filter(x => x !== w); };
@@ -68,14 +68,14 @@ export class WebEngine {
   async film(plan, meta, { progress, signal }) {
     const id = `m${Date.now()}`, name = `${id}.mp4`, need = plan.seconds * 1.6e6, free = await room(); if (free && free < need * 0.6) throw new Error('no-room');
     while (this.#pool.length > 1) this.#pool.pop().terminate(); const w = this.#pool.find(x => !x.busy) ?? await this.#worker();
-    const r = await this.#run(w, { do: 'film', name, moments: plan.moments.map(m => ({ id: m.id, file: this.#files.get(m.id), a: m.a, b: m.b, turn: m.turn ?? 0, title: m.title, sub: m.sub })), options: { tall: plan.tall, best: free && free < need * 1.3 ? 720 : 1080 } }, progress, signal);
+    const r = await this.#run(w, { do: 'film', name, memory: this.memoryOnly, moments: plan.moments.map(m => ({ id: m.id, file: this.#files.get(m.id), a: m.a, b: m.b, turn: m.turn ?? 0, title: m.title, sub: m.sub })), options: { tall: plan.tall, best: free && free < need * 1.3 ? 720 : 1080 } }, progress, signal);
     if (r.error) throw new Error(r.error);
-    const m = { id, file: name, made: Date.now(), seconds: r.seconds, ...meta }; await put('movies', id, m); return m;
+    const m = { id, file: name, made: Date.now(), seconds: r.seconds, ...meta, ...(r.blob && { blob: r.blob }) }; await put('movies', id, m); return m;
   }
   async movies() { return (await all('movies')).sort((a, b) => b.made - a.made); }
-  async movieURL(m) { return URL.createObjectURL(await movieFile(m.file)); }
+  async movieURL(m) { return URL.createObjectURL(await movieFile(m)); }
   async share(m) {
-    const f = await movieFile(m.file), nice = new File([f], `${m.title.replace(/[^\w ,–-]/g, '')}.mp4`, { type: 'video/mp4' });
+    const f = await movieFile(m), nice = new File([f], `${m.title.replace(/[^\w ,–-]/g, '')}.mp4`, { type: 'video/mp4' });
     if (navigator.canShare?.({ files: [nice] })) { try { await navigator.share({ files: [nice] }); return true; } catch (e) { if (e.name === 'AbortError') return false; } }
     const a = document.createElement('a'); a.href = URL.createObjectURL(nice); a.download = nice.name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 6e4); return true;
   }
