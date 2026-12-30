@@ -1,6 +1,6 @@
 // "Will Kinfilm work here, and is the privacy lock really on?" in plain words.
 // First it makes sure this device isn't holding an older copy of Kinfilm.
-const VERSION = '9da9da76c1', CODE = ['./', 'index.html', 'style.css', 'app.js', 'engine.js', 'engine.worker.js', 'guard.js', 'planner.js', 'dates.js', 'store.js', 'measure.js', 'sense.js', 'film.js'];
+const VERSION = 'c3c5634628', CODE = ['./', 'index.html', 'style.css', 'app.js', 'engine.js', 'engine.worker.js', 'guard.js', 'planner.js', 'dates.js', 'store.js', 'measure.js', 'sense.js', 'film.js'];
 const device = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1) ? 'iPad' : 'phone', notes = []; document.title = `Check this ${device}`; document.getElementById('t').textContent = `Checking this ${device}…`; let all = true, live = null;
 try {
   live = (await (await fetch('sw.js', { cache: 'no-store' })).text()).match(/VERSION = '([^']+)'/)?.[1];

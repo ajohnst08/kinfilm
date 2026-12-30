@@ -1,11 +1,11 @@
 import { WebEngine } from './engine.js';
-import { plan as makePlan, straighten } from './planner.js';
+import { chapters, charm, cover, plan as makePlan, straighten } from './planner.js';
 import { get, put } from './store.js';
 
 const engine = window.KinfilmNative ? new ((await import('./native.js')).NativeEngine)() : new WebEngine();
 const $ = document.getElementById('app'), toastEl = document.getElementById('toast');
 const said = await get('prefs', 'said') ?? {};               // what the person chose to leave out or add, remembered for next time
-const S = { clips: [], out: new Set(Object.keys(said).filter(k => said[k] === 'out')), keep: new Set(Object.keys(said).filter(k => said[k] === 'keep')), seconds: 180, child: await get('prefs', 'child') ?? {}, turns: await get('prefs', 'turns') ?? {}, urls: [] };
+const S = { clips: [], out: new Set(Object.keys(said).filter(k => said[k] === 'out')), keep: new Set(Object.keys(said).filter(k => said[k] === 'keep')), seconds: 180, child: await get('prefs', 'child') ?? {}, turns: await get('prefs', 'turns') ?? {}, urls: [], edits: new Map() };
 
 // --- tiny helpers
 const h = (tag, props = {}, ...kids) => {
@@ -14,7 +14,7 @@ const h = (tag, props = {}, ...kids) => {
   e.append(...kids.flat(9).filter(k => k != null && k !== false)); return e;
 };
 const svg = d => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2.2'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); s.append(p); return s; };
-const I = { lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', back: 'M15 5l-7 7 7 7', x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', share: 'M12 15V4M8 7.5L12 3.5l4 4M6 12v8h12v-8', play: 'M8 5.5v13l10.5-6.5z', save: 'M12 4v11M8 11.5l4 4 4-4M5 19.5h14' };
+const I = { lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', back: 'M15 5l-7 7 7 7', x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', share: 'M12 15V4M8 7.5L12 3.5l4 4M6 12v8h12v-8', play: 'M8 5.5v13l10.5-6.5z', edit: 'M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4', save: 'M12 4v11M8 11.5l4 4 4-4M5 19.5h14' };
 const show = (...kids) => {
   $.replaceChildren(...kids.flat().filter(Boolean)); scrollTo(0, 0);
   const used = new Set([...$.querySelectorAll('img,video')].flatMap(e => [e.src, e.poster]));   // let go of pictures no longer on screen
@@ -103,42 +103,48 @@ function current() {
   const by = new Map(S.clips.map(c => [c.id, c])); for (const m of p.moments) m.turn = turnOf(by.get(m.id)); const tall = p.moments.filter(m => { const r = by.get(m.id).rec; return (r.h > r.w) !== (m.turn % 2 === 1); }).length >= p.moments.length / 2; const used = new Set(p.moments.map(m => m.id)), left = {};
   for (const r of recs) if (!used.has(r.id)) (left[p.why.get(r.id) ?? 'fit'] ??= []).push(r.id); return { ...p, tall, by, left };
 }
+// One clip in a grid. on: it's in the movie. at: when it comes up, in seconds.
+const picture = (c, { on, at, swap, play }) => h('div', { class: 'tile' + (on ? '' : ' out') }, h('button', { 'aria-label': 'Play this clip', onclick: play }, h('img', { src: url(c.thumb), alt: '', loading: 'lazy', class: `turn${turnOf(c)}` })), at != null && h('span', { class: 'at' }, clock(at)), h('button', { class: 'flip', 'aria-label': on ? 'Leave it out' : 'Put it in the movie', onclick: swap }, h('i', {}, svg(on ? I.x : I.plus))));
+const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 function review() {
   const recs = S.clips.filter(c => c.rec).length, y = scrollY, opened = document.querySelector('details')?.open, full = (() => { const k = S.seconds; S.seconds = 0; const s = current().seconds; S.seconds = k; return s; })();
   const sizes = [[60, '1 min'], [180, '3 min'], [600, '10 min']].filter(([s]) => s < full * 0.92); if (S.seconds && !sizes.some(([s]) => s === S.seconds)) S.seconds = sizes.at(-1)?.[0] ?? 0;
   const p = current(), groups = new Map(); for (const m of p.moments) { const k = month(m.t); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
-  const tile = (id, m) => { const c = p.by.get(id), out = !m; return h('div', { class: 'tile' + (out ? ' out' : '') }, h('button', { 'aria-label': 'Play this clip', onclick: () => preview(c, m) }, h('img', { src: url(c.thumb), alt: '', loading: 'lazy', class: `turn${turnOf(c)}` })), h('button', { class: 'flip', 'aria-label': out ? 'Put it in the movie' : 'Leave it out', onclick: () => flip(id, out) }, h('i', {}, svg(out ? I.plus : I.x)))); };
+  const tile = (id, m) => { const c = p.by.get(id), swap = () => flip(id, !m); return picture(c, { on: !!m, swap, play: () => preview(c, m, { swap, redraw: review }) }); };
   const leftN = Object.values(p.left).reduce((s, a) => s + a.length, 0);
   show(bar(home), h('div', { class: 'stack' }, h('h1', {}, p.moments.length ? `Your movie is ${howLong(p.seconds)}` : 'Nothing picked yet'), h('p', { class: 'soft' }, `${p.moments.length} moment${p.moments.length === 1 ? '' : 's'} from ${recs} video${recs === 1 ? '' : 's'}. Tap a picture to watch it, or the X to leave it out.`)), h('div', { class: 'gap' }),
     sizes.length > 0 && h('div', { class: 'chips', role: 'group', 'aria-label': 'How long' }, [...sizes, [0, 'All the best']].map(([s, t]) => h('button', { 'aria-pressed': String(S.seconds === s), onclick: () => { S.seconds = s; review(); } }, t))),
     [...groups].map(([k, ms]) => [h('div', { class: 'month' }, h('h2', {}, k)), h('div', { class: 'grid' }, ms.map(m => tile(m.id, m)))]).flat(),
     leftN ? h('details', { open: opened }, h('summary', {}, `Left out (${leftN})`), Object.entries(p.left).map(([w, ids]) => [h('div', { class: 'month' }, h('span', { class: 'soft' }, WHY[w])), h('div', { class: 'grid' }, ids.slice(0, 120).map(id => tile(id)))])) : null,
-    h('div', { class: 'grow' }), h('div', { class: 'foot' }, h('button', { class: 'btn main', disabled: !p.moments.length, onclick: () => make(p) }, 'Make my movie'), !engine.canScan && h('button', { class: 'btn plain', onclick: async () => { const n = S.clips.length; await addMore(); if (S.clips.length > n) gather(S.clips); } }, svg(I.plus), 'Add more videos')));
+    h('div', { class: 'grow' }), h('div', { class: 'foot' }, h('button', { class: 'btn main', disabled: !p.moments.length, onclick: () => make(p, { back: review }) }, 'Make my movie'), !engine.canScan && h('button', { class: 'btn plain', onclick: async () => { const n = S.clips.length; await addMore(); if (S.clips.length > n) gather(S.clips); } }, svg(I.plus), 'Add more videos')));
   scrollTo(0, y);
 }
 function flip(id, add) { if (add) { S.keep.add(id); S.out.delete(id); } else { S.out.add(id); S.keep.delete(id); } said[id] = add ? 'keep' : 'out'; put('prefs', 'said', said); review(); toast(add ? 'Added' : 'Left out from now on. It’s at the bottom if you change your mind.'); }
-function preview(c, m) {
+// Watch one clip. m: the part that's in the movie, if it is. swap: take it out or put it in. redraw: after it has been turned.
+function preview(c, m, { on = !!m, swap, redraw }) {
   const own = !!engine.playClip, src = own ? '' : engine.clipURL(c.id), a = m?.a ?? (own ? 0 : c.rec.thumbAt ?? 0), b = m?.b ?? c.rec.dur;      // Android plays it full screen instead
   const v = own ? h('img', { src: url(c.thumb), alt: '' }) : h('video', { src: `${src}#t=${a.toFixed(2)}`, playsInline: true, autoplay: true, onclick: () => v.paused ? v.play() : v.pause() }), frame = h('div', { class: 'frame' }, v, own && h('button', { class: 'go', 'aria-label': 'Play', onclick: () => engine.playClip(c, a, b, turnOf(c)) }, h('i', {}, svg(I.play)))); let turned = false;
   const pose = () => { const t = turnOf(c), side = t % 2, r = c.rec, w = side ? r.h : r.w, k = side ? r.w : r.h; frame.style.aspectRatio = `${w} / ${k}`; frame.style.width = `min(100%, calc(56dvh * ${(w / k).toFixed(4)}))`; v.className = `turn${t}`; v.style.width = side ? `${k / w * 100}%` : '100%'; }; pose();
   if (!own) v.addEventListener('timeupdate', () => { if (m && v.currentTime > b) v.currentTime = a; });
-  const d = h('dialog', { 'aria-label': 'Clip' }, h('div', { class: 'in stack' }, frame, h('p', { class: 'soft mid small' }, new Date(c.rec.t).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })), h('button', { class: 'btn' + (m ? '' : ' main'), onclick: () => { d.close(); flip(c.id, !m); } }, m ? 'Leave this one out' : 'Put it in the movie'), h('div', { class: 'pair' }, h('button', { class: 'btn plain', onclick: async () => { S.turns[c.id] = (turnOf(c) + 1) % 4; turned = true; pose(); await put('prefs', 'turns', S.turns); } }, 'Turn it'), h('button', { class: 'btn plain', onclick: () => d.close() }, 'Close'))));
-  d.addEventListener('close', () => { v.pause?.(); if (src.startsWith('blob:')) URL.revokeObjectURL(src); d.remove(); if (turned) review(); }); d.addEventListener('click', e => e.target === d && d.close()); document.body.append(d); d.showModal();
+  const d = h('dialog', { 'aria-label': 'Clip' }, h('div', { class: 'in stack' }, frame, h('p', { class: 'soft mid small' }, new Date(c.rec.t).toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })), h('button', { class: 'btn' + (on ? '' : ' main'), onclick: () => { d.close(); swap(); } }, on ? 'Leave this one out' : 'Put it in the movie'), h('div', { class: 'pair' }, h('button', { class: 'btn plain', onclick: async () => { S.turns[c.id] = (turnOf(c) + 1) % 4; turned = true; pose(); await put('prefs', 'turns', S.turns); } }, 'Turn it'), h('button', { class: 'btn plain', onclick: () => d.close() }, 'Close'))));
+  d.addEventListener('close', () => { v.pause?.(); if (src.startsWith('blob:')) URL.revokeObjectURL(src); d.remove(); if (turned) redraw(); }); d.addEventListener('click', e => e.target === d && d.close()); document.body.append(d); d.showModal();
 }
 
 // --- make and enjoy
-function make(p) {
+// p: the plan. old: the movie this one replaces, if any. gone: what was taken out of it. back: where to go if it can't be made.
+async function make(p, { old, gone, back }) {
   const a = p.moments[0].t, z = p.moments.at(-1).t, s = month(a), e = month(z), other = new Date(a).getFullYear() !== new Date(z).getFullYear();
-  const title = s === e ? s : `${new Date(a).toLocaleDateString(undefined, { month: 'long', ...(other && { year: 'numeric' }) })} to ${e}`, best = p.moments.reduce((x, m) => m.value > x.value ? m : x);
-  return making(p, { title, poster: p.by.get(best.id).thumb, posterId: best.id, count: p.moments.length });
+  const title = s === e ? s : `${new Date(a).toLocaleDateString(undefined, { month: 'long', ...(other && { year: 'numeric' }) })} to ${e}`;
+  const best = cover(p.moments, new Set((await engine.movies()).filter(m => m.id !== old?.id).map(m => m.posterId)), old?.posterId);
+  return making({ ...p, replaces: old }, { title, poster: p.by.get(best.id).thumb, posterId: best.id, count: p.moments.length, gone }, back);
 }
-async function making(p, meta) {
+async function making(p, meta, back = home) {
   const ctl = new AbortController(), meter = h('h1', {}, '0%'), t0 = Date.now(), left = h('p', { class: 'soft' }, '\u00a0');
   show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), h('div', { class: 'ring' }, h('div', { class: 'face' }, h('img', { src: meta ? url(meta.poster) : 'icons/icon.svg', alt: '' }))), h('p', { class: 'soft' }, 'Putting your movie together'), meter, left), h('div', { class: 'stack foot' }, h('p', { class: 'note mid' }, engine.background ? 'You can close the app. It will tell you when it’s ready.' : 'Please keep this screen open until it’s done.'), h('button', { class: 'btn plain', onclick: () => ctl.abort() }, 'Cancel')));
   await engine.awake?.(true); let p0 = null;
   try {
     const m = await engine.film(p, meta, { signal: ctl.signal, progress: x => { p0 ??= x; meter.textContent = `${Math.round(x * 100)}%`; const s = (Date.now() - t0) / 1000; if (x - p0 > 0.04 && s > 6) { const r = s / (x - p0) * (1 - x); left.textContent = r < 50 ? 'Nearly there' : `About ${Math.round(r / 60) || 1} min left`; } } }); watch(m, true);
-  } catch (e) { console.warn(e, e.detail); p ? review() : home(); toast(e.message === 'stopped' ? 'Stopped' : e.message === 'no-room' ? `Not enough free space on this ${device} for that movie. Try a shorter one.` : 'Something went wrong making the movie. Please try again.'); } finally { await engine.awake?.(false); }
+  } catch (e) { console.warn(e, e.detail); back(); toast(e.message === 'stopped' ? 'Stopped' : e.message === 'no-room' ? `Not enough free space on this ${device} for that movie. Try a shorter one.` : 'Something went wrong making the movie. Please try again.'); } finally { await engine.awake?.(false); }
 }
 async function watch(m, fresh) {
   const own = !!engine.play, u = own ? '' : await engine.movieURL(m); let sure = false; if (u.startsWith('blob:')) S.urls.push(u);
@@ -153,7 +159,28 @@ async function watch(m, fresh) {
     };
   };
   if (own) { const s = engine.saveState(m); draw(s); if (s === 'busy') keep.onclick(); }
-  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), own ? h('div', { class: 'frame still' + (m.tall === false ? ' wide' : '') }, h('img', { src: url(m.poster), alt: '' }), h('button', { class: 'go', 'aria-label': 'Play the movie', onclick: () => engine.play(m) }, h('i', {}, svg(I.play)))) : h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), keep, h('button', { class: own ? 'btn' : 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), own ? 'Share' : 'Save or share'), own ? note : h('p', { class: 'soft small mid' }, m.blob ? 'Save it before you close this page. It can’t be kept here, which usually means this is a Private tab. Choose Save Video.' : 'To keep it with your photos, choose Save Video.'), rm));
+  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), own ? h('div', { class: 'frame still' + (m.tall === false ? ' wide' : '') }, h('img', { src: url(m.poster), alt: '' }), h('button', { class: 'go', 'aria-label': 'Play the movie', onclick: () => engine.play(m) }, h('i', {}, svg(I.play)))) : h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), keep, h('button', { class: own ? 'btn' : 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), own ? 'Share' : 'Save or share'), engine.canChange(m) && h('button', { class: 'btn', onclick: () => change(m) }, svg(I.edit), 'Change this movie'), own ? note : h('p', { class: 'soft small mid' }, m.blob ? 'Save it before you close this page. It can’t be kept here, which usually means this is a Private tab. Choose Save Video.' : 'To keep it with your photos, choose Save Video.'), rm));
+}
+
+// --- change a finished movie
+// Only what is taken out or put back changes. Nothing is chosen again, so the rest stays as it was.
+async function change(m) {
+  const by = new Map((await engine.recall(m)).filter(c => c.rec).map(c => [c.id, c])), key = x => `${x.id}@${x.a}`, was = new Set((m.gone ?? []).map(key));
+  let at = 0; const all = [...m.moments.map(x => { const y = { ...x, at }; at += x.len ?? x.b - x.a; return y; }), ...(m.gone ?? [])], lost = m.moments.filter(x => !by.has(x.id)).length;
+  const items = all.filter(x => by.has(x.id)).map(x => ({ ...x, t: by.get(x.id).rec.t, value: x.value || charm(by.get(x.id).rec) })).sort((x, y) => x.t - y.t || x.a - y.a);
+  if (!S.edits.has(m.id)) S.edits.set(m.id, new Set(was)); const cut = S.edits.get(m.id);
+  const draw = () => {
+    const y = scrollY, opened = document.querySelector('details')?.open, keep = items.filter(x => !cut.has(key(x))), gone = items.filter(x => cut.has(key(x))), secs = keep.reduce((s, x) => s + (x.len ?? x.b - x.a), 0);
+    const same = items.every(x => cut.has(key(x)) === was.has(key(x)) && (cut.has(key(x)) || turnOf(by.get(x.id)) === (x.turn ?? 0))), groups = new Map(); for (const x of keep) { const k = month(x.t); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(x); }
+    const tile = x => { const c = by.get(x.id), on = !cut.has(key(x)), swap = () => { on ? cut.add(key(x)) : cut.delete(key(x)); draw(); toast(on ? 'Taken out. It’s at the bottom if you change your mind.' : 'Put back'); }; return picture(c, { on, at: x.at, swap, play: () => preview(c, x, { on, swap, redraw: draw }) }); };
+    show(bar(() => watch(m)), h('div', { class: 'stack' }, h('h1', {}, 'Change this movie'), h('p', { class: 'soft' }, 'Tap the X to take a clip out, or its picture to watch it. The times show where each one comes up in the movie.'), lost > 0 && h('p', { class: 'note' }, `${lost} clip${lost > 1 ? 's are' : ' is'} no longer on this ${device}, so a remake will leave ${lost > 1 ? 'them' : 'it'} out.`)),
+      [...groups].map(([k, xs]) => [h('div', { class: 'month' }, h('h2', {}, k)), h('div', { class: 'grid' }, xs.map(tile))]).flat(),
+      gone.length > 0 && h('details', { open: opened }, h('summary', {}, `Taken out (${gone.length})`), h('div', { class: 'grid' }, gone.map(tile))), h('div', { class: 'grow' }),
+      h('div', { class: 'stack foot' }, h('button', { class: 'btn main', disabled: same || !keep.length, onclick: () => make({ moments: chapters(keep.map(({ id, t, a, b, value }) => ({ id, t, a, b, value, turn: turnOf(by.get(id)) })), { birth: S.child.birth && S.child.birth + 'T12:00', name: S.child.name }), seconds: secs, tall: m.tall !== false, by }, { old: m, gone: gone.map(({ id, a, b, value, turn, len }) => ({ id, a, b, value, turn, len })), back: () => change(m) }) }, same ? 'Nothing changed yet' : `Remake it: ${howLong(secs)}`),
+        h('p', { class: 'soft small mid' }, `This replaces the movie in Kinfilm. ${engine.background ? 'A copy in your gallery stays' : 'One you saved to Photos stays'} as it is.`)));
+    scrollTo(0, y);
+  };
+  draw(); scrollTo(0, 0);
 }
 
 window.__yl = { S, engine, gather, review, home, current };   // for testing

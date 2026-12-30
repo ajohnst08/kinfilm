@@ -2,6 +2,9 @@
 // The Android app supplies its own with the same methods; see native.js.
 import { all, del, dropMovie, get, keyOf, movieFile, put, room } from './store.js';
 
+// What a movie is made of, kept with it so it can be changed later. `lens`: how long each part really came out.
+const recipe = (moments, lens) => moments.map((m, i) => ({ id: m.id, a: m.a, b: m.b, value: m.value, turn: m.turn ?? 0, len: lens?.[i] ?? m.b - m.a }));
+
 export class WebEngine {
   background = false; canScan = false; #n = 0; #jobs = new Map(); #pool = []; #files = new Map();
 
@@ -78,9 +81,16 @@ export class WebEngine {
     while (this.#pool.length > 1) this.#pool.pop().terminate(); const w = this.#pool.find(x => !x.busy) ?? await this.#worker();
     const r = await this.#run(w, { do: 'film', name, memory: this.memoryOnly, moments: plan.moments.map(m => ({ id: m.id, file: this.#files.get(m.id), a: m.a, b: m.b, turn: m.turn ?? 0, title: m.title, sub: m.sub })), options: { tall: plan.tall, best: free && free < need * 1.3 ? 720 : 1080 } }, progress, signal);
     if (r.error) throw new Error(r.error);
-    const m = { id, file: name, made: Date.now(), seconds: r.seconds, ...meta, ...(r.blob && { blob: r.blob }) }; await put('movies', id, m); return m;
+    const m = { id, file: name, made: Date.now(), seconds: r.seconds, ...meta, tall: plan.tall, moments: recipe(plan.moments, r.lens), ...(r.blob && { blob: r.blob }) }; await put('movies', id, m);
+    if (plan.replaces) await dropMovie(plan.replaces); return m;             // only once the new one is safely kept
   }
   async movies() { return (await all('movies')).sort((a, b) => b.made - a.made); }
+  // The videos a movie was made from. Browsers forget them when the page closes, so a movie can be changed only until then.
+  canChange(m) { return !!m.moments?.length && m.moments.every(x => this.#files.has(x.id)); }
+  async recall(m) {
+    const ids = new Set([...m.moments, ...(m.gone ?? [])].map(x => x.id).filter(id => this.#files.has(id)));
+    return Promise.all([...ids].map(async id => { const s = await get('seen', id); return { id, name: this.#files.get(id).name, rec: s?.rec && { ...s.rec, id }, thumb: s?.thumb }; }));
+  }
   async movieURL(m) { return URL.createObjectURL(await movieFile(m)); }
   async share(m) {
     const f = await movieFile(m), nice = new File([f], `${m.title.replace(/[^\w ,–-]/g, '')}.mp4`, { type: 'video/mp4' });

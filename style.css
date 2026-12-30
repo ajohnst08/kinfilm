@@ -57,3 +57,10 @@ dialog .frame video, dialog .frame img { height: auto; max-height: none; max-wid
 .btn svg { width: 1.2rem; height: 1.2rem; flex: none; } .btn.slim { font-size: 1rem; min-height: 3rem; padding: .5rem .8rem; }
 .checks { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; } .checks li { display: grid; grid-template-columns: 4.2rem 1fr; background: var(--card); border: 1.5px solid var(--line); border-radius: 1rem; padding: .8rem 1rem; } .checks b { color: var(--leaf); } .checks .no b { color: var(--coral); }
 .checks small { display: block; margin-top: .3rem; opacity: .75; overflow-wrap: anywhere; }
+/* folders (Android) */
+.folder { display: grid; grid-template-columns: auto 1fr auto; gap: .8rem; align-items: center; width: 100%; padding: .7rem .8rem; border-radius: 1.1rem; background: var(--card); border: 1.5px solid var(--line); text-align: left; }
+.folder .pics { display: flex; width: 4.6rem; height: 3.1rem; } .folder img { width: 2.2rem; height: 3.1rem; object-fit: cover; border-radius: .5rem; border: 1.5px solid var(--card); background: var(--glow); } .folder img + img { margin-left: -1rem; }
+.folder .what { min-width: 0; overflow-wrap: anywhere; } .folder .what span { display: block; }
+.folder i { width: 3rem; height: 1.8rem; border-radius: 1rem; background: var(--line); position: relative; transition: background .2s; } .folder i::after { content: ""; position: absolute; inset: .22rem auto .22rem .22rem; width: 1.36rem; border-radius: 50%; background: var(--card); transition: translate .2s; }
+.folder[aria-checked=true] i { background: var(--leaf); } .folder[aria-checked=true] i::after { translate: 1.2rem 0; } .folder[aria-checked=false] .pics { opacity: .5; }
+.tile .at { position: absolute; left: .3rem; top: .3rem; padding: .05rem .45rem; border-radius: .6rem; background: rgba(35, 16, 28, .72); color: #fff; font-size: .8rem; font-weight: 640; font-variant-numeric: tabular-nums; pointer-events: none; }

@@ -105,6 +105,24 @@ export function focus(faces, sw, sh, W, H) {
   const zoom = clamp(1 / Math.max(0.01, hi - lo), 1, most), half = 0.5 / zoom; return { ...whole, zoom, [k]: clamp((lo + hi) / 2, half, 1 - half) };
 }
 
+// Puts a title on the first moment of each chapter: a month, or a day in a short
+// movie. `moments` are in order; `birth` and `name` add the child's age.
+export function chapters(moments, { birth, name = '' } = {}) {
+  const span = moments.length ? (moments.at(-1).t - moments[0].t) / 864e5 : 0; let last = null, age = null;
+  for (const m of moments) {                    // a title whenever the chapter changes
+    m.title = m.sub = ''; const d = new Date(m.t), key = span > 45 ? monthOf(m.t) : dayOf(m.t);
+    if (key !== last) { last = key; m.title = d.toLocaleDateString(undefined, span > 45 ? { month: 'long', year: 'numeric' } : { month: 'long', day: 'numeric' }); const g = ageText(birth, m.t); m.sub = g && g !== age ? (name ? `${name}, ${g}` : g) : ''; age = g; }
+  }
+  return moments;
+}
+
+// Which clip's picture goes on the front: the best one no other movie is using.
+// `used`: clips on other movies' covers. `now`: the cover it already has, kept if it can be.
+export function cover(moments, used = new Set(), now = null) {
+  const free = moments.filter(m => !used.has(m.id)), from = free.length ? free : moments;
+  return from.find(m => m.id === now) ?? from.reduce((x, m) => m.value > x.value ? m : x);
+}
+
 // seconds: how long the movie should be, or 0 for everything worth keeping.
 export function plan(recs, { seconds = 0, out, keep, birth, name = '' } = {}) {
   const why = sort(recs, { out, keep }), pool = [], usable = recs.filter(r => !why.has(r.id)).length;
@@ -124,10 +142,6 @@ export function plan(recs, { seconds = 0, out, keep, birth, name = '' } = {}) {
     }
   }
   chosen.sort((x, y) => x.t - y.t || x.a - y.a);
-  const span = chosen.length ? (chosen.at(-1).t - chosen[0].t) / 864e5 : 0; let last = null, age = null;
-  for (const m of chosen) {                    // a title whenever the chapter changes
-    const d = new Date(m.t), key = span > 45 ? monthOf(m.t) : dayOf(m.t);
-    if (key !== last) { last = key; m.title = d.toLocaleDateString(undefined, span > 45 ? { month: 'long', year: 'numeric' } : { month: 'long', day: 'numeric' }); const g = ageText(birth, m.t); m.sub = g && g !== age ? (name ? `${name}, ${g}` : g) : ''; age = g; }
-  }
+  chapters(chosen, { birth, name });
   return { moments: chosen, why, seconds: chosen.reduce((s, m) => s + m.b - m.a, 0) };
 }

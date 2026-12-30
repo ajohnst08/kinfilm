@@ -159,11 +159,11 @@ export async function film(moments, writable, { tall = true, best, progress, sto
   const vs = new CanvasSource(canvas, { codec, bitrate, keyFrameInterval: 2, latencyMode: 'quality' }), as = new EncodedAudioPacketSource('aac');
   out.addVideoTrack(vs, { frameRate: FPS }); out.addAudioTrack(as); out.setMetadataTags({ title: 'Kinfilm', creationTime: new Date() });
   await out.start();
-  const total = moments.reduce((s, m) => s + m.b - m.a, 0); let T = 0, frame = 0; const marks = [], skipped = [];
+  const total = moments.reduce((s, m) => s + m.b - m.a, 0); let T = 0, frame = 0; const marks = [], skipped = [], lens = [];
   try {
     for (const m of moments) {
       if (stop?.()) { await out.cancel(); return { error: 'stopped' }; }
-      const input = new Input({ source: sourceOf(m.file), formats: ALL_FORMATS }), len = Math.round((m.b - m.a) * FPS), startFrame = frame; let shown = 0;
+      const input = new Input({ source: sourceOf(m.file), formats: ALL_FORMATS }), len = Math.round((m.b - m.a) * FPS), startFrame = frame; let shown = 0; lens.push(len / FPS);
       try {
         const v = await input.getPrimaryVideoTrack();
         const want = (function* () { for (let i = 0; i < len; i++) yield m.a + (i + 0.5) / FPS; })(); let i = 0, drawn = 0;
@@ -182,6 +182,6 @@ export async function film(moments, writable, { tall = true, best, progress, sto
         while (next && next.timestamp < frame / FPS) { await as.add(next, told ? undefined : setup); told = true; next = (await packets.next()).value; }
       } finally { input.dispose(); }
     }
-    await out.finalize(); return { W, H, codec, seconds: frame / FPS, marks, skipped, patched: sound.patched };
+    await out.finalize(); return { W, H, codec, seconds: frame / FPS, marks, skipped, lens, patched: sound.patched };
   } catch (e) { await out.cancel().catch(() => {}); throw e; }
 }
