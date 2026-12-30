@@ -10,4 +10,4 @@ browser refuses to connect to anything except the app's own files.
 Needs an iPhone or iPad with iOS 26 or later, or a recent Chrome. On an iPhone,
 tap Share, then Add to Home Screen.
 
-Free components and their licenses: [THIRD_PARTY.txt](THIRD_PARTY.txt)
+Free components and their licences: [credits.txt](credits.txt)
