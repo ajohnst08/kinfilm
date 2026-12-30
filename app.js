@@ -1,11 +1,11 @@
 import { WebEngine } from './engine.js';
-import { chapters, charm, cover, plan as makePlan, straighten } from './planner.js';
+import { chapters, charm, cover, lengths, plan as makePlan, straighten } from './planner.js';
 import { get, put } from './store.js';
 
 const engine = window.KinfilmNative ? new ((await import('./native.js')).NativeEngine)() : new WebEngine();
 const $ = document.getElementById('app'), toastEl = document.getElementById('toast');
 const said = await get('prefs', 'said') ?? {};               // what the person chose to leave out or add, remembered for next time
-const S = { clips: [], out: new Set(Object.keys(said).filter(k => said[k] === 'out')), keep: new Set(Object.keys(said).filter(k => said[k] === 'keep')), seconds: 180, child: await get('prefs', 'child') ?? {}, turns: await get('prefs', 'turns') ?? {}, urls: [], edits: new Map() };
+const S = { clips: [], out: new Set(Object.keys(said).filter(k => said[k] === 'out')), keep: new Set(Object.keys(said).filter(k => said[k] === 'keep')), seconds: null, child: await get('prefs', 'child') ?? {}, turns: await get('prefs', 'turns') ?? {}, urls: [], edits: new Map() };
 
 // --- tiny helpers
 const h = (tag, props = {}, ...kids) => {
@@ -31,7 +31,7 @@ const bar = (back, right) => (S.back = back ?? null, h('div', { class: 'bar' }, 
 
 // --- home
 async function home() {
-  S.back = null;
+  S.back = null; S.seconds = null;
   const why = await engine.check(), movies = why ? [] : await engine.movies();
   if (why) return show(bar(), h('div', { class: 'grow stack mid' }, h('div', { class: 'gap' }), h('h1', {}, why === 'old` ? `This ${device} needs an update first` : `Please open the secure link'), h('p', { class: 'soft' }, why === 'old' ? 'On an iPhone or iPad, open Settings, then General, then Software Update, and install version 26 or later. Then come back here.' : 'The address should start with https.')));
   const gear = h('button', { class: 'pill', onclick: settings }, S.child.name ? S.child.name : 'Add a birthday');
@@ -108,16 +108,24 @@ const picture = (c, { on, at, swap, play }) => h('div', { class: 'tile' + (on ? 
 const clock = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 function review() {
   const recs = S.clips.filter(c => c.rec).length, y = scrollY, opened = document.querySelector('details')?.open, full = (() => { const k = S.seconds; S.seconds = 0; const s = current().seconds; S.seconds = k; return s; })();
-  const sizes = [[60, '1 min'], [180, '3 min'], [600, '10 min']].filter(([s]) => s < full * 0.92); if (S.seconds && !sizes.some(([s]) => s === S.seconds)) S.seconds = sizes.at(-1)?.[0] ?? 0;
+  const { fits, usual } = lengths(full); if (S.seconds == null) S.seconds = usual; if (S.seconds >= full) S.seconds = 0;
   const p = current(), groups = new Map(); for (const m of p.moments) { const k = month(m.t); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
   const tile = (id, m) => { const c = p.by.get(id), swap = () => flip(id, !m); return picture(c, { on: !!m, swap, play: () => preview(c, m, { swap, redraw: review }) }); };
   const leftN = Object.values(p.left).reduce((s, a) => s + a.length, 0);
-  show(bar(home), h('div', { class: 'stack' }, h('h1', {}, p.moments.length ? `Your movie is ${howLong(p.seconds)}` : 'Nothing picked yet'), h('p', { class: 'soft' }, `${p.moments.length} moment${p.moments.length === 1 ? '' : 's'} from ${recs} video${recs === 1 ? '' : 's'}. Tap a picture to watch it, or the X to leave it out.`)), h('div', { class: 'gap' }),
-    sizes.length > 0 && h('div', { class: 'chips', role: 'group', 'aria-label': 'How long' }, [...sizes, [0, 'All the best']].map(([s, t]) => h('button', { 'aria-pressed': String(S.seconds === s), onclick: () => { S.seconds = s; review(); } }, t))),
+  show(bar(home), h('div', { class: 'stack' }, h('h1', {}, p.moments.length ? `Your movie is ${howLong(p.seconds)}` : 'Nothing picked yet'), h('p', { class: 'soft' }, `${p.moments.length} moment${p.moments.length === 1 ? '' : 's'} from ${recs} video${recs === 1 ? '' : 's'}. Tap a picture to watch it, or the X to leave it out.`), p.extra > 0 && h('p', { class: 'note' }, `There wasn’t much to choose from, so ${p.extra === 1 ? 'one clip is' : `${p.extra} clips are`} here that would usually be left out, like a second take of the same thing.`)), h('div', { class: 'gap' }),
+    fits.length > 0 && h('div', { class: 'stack' }, h('div', { class: 'chips', role: 'group', 'aria-label': 'How long' }, [...fits, 0].map(s => h('button', { 'aria-pressed': String(S.seconds === s), onclick: () => { S.seconds = s; review(); } }, s ? `${s / 60} min` : 'All the best'))),
+      full >= 180 && h('button', { class: 'btn plain slim', onclick: () => another(full) }, S.seconds && !fits.includes(S.seconds) ? `About ${S.seconds / 60} minute${S.seconds > 60 ? 's' : ''}. Change` : 'Choose another length')),
     [...groups].map(([k, ms]) => [h('div', { class: 'month' }, h('h2', {}, k)), h('div', { class: 'grid' }, ms.map(m => tile(m.id, m)))]).flat(),
     leftN ? h('details', { open: opened }, h('summary', {}, `Left out (${leftN})`), Object.entries(p.left).map(([w, ids]) => [h('div', { class: 'month' }, h('span', { class: 'soft' }, WHY[w])), h('div', { class: 'grid' }, ids.slice(0, 120).map(id => tile(id)))])) : null,
     h('div', { class: 'grow' }), h('div', { class: 'foot' }, h('button', { class: 'btn main', disabled: !p.moments.length, onclick: () => make(p, { back: review }) }, 'Make my movie'), !engine.canScan && h('button', { class: 'btn plain', onclick: async () => { const n = S.clips.length; await addMore(); if (S.clips.length > n) gather(S.clips); } }, svg(I.plus), 'Add more videos')));
   scrollTo(0, y);
+}
+// Any length, in whole minutes. full: how long it would be with everything in.
+function another(full) {
+  const most = Math.max(2, Math.floor(full / 60)), says = h('h2', { class: 'mid', 'aria-live': 'polite' }), r = h('input', { type: 'range', min: 1, max: most, step: 1, 'aria-label': 'Minutes', oninput: () => tell() }), tell = () => { says.textContent = `About ${r.value} minute${r.value === '1' ? '' : 's'}`; };
+  r.value = String(Math.min(most, Math.max(1, Math.round((S.seconds || full) / 60)))); tell();
+  const d = h('dialog', { 'aria-label': 'Choose a length' }, h('div', { class: 'in stack' }, says, r, h('p', { class: 'soft small mid' }, `Everything worth keeping comes to ${howLong(full)}.`), h('button', { class: 'btn main', onclick: () => { S.seconds = r.value * 60; d.close(); review(); } }, 'Use this length'), h('button', { class: 'btn plain', onclick: () => d.close() }, 'Close')));
+  d.addEventListener('close', () => d.remove()); d.addEventListener('click', e => e.target === d && d.close()); document.body.append(d); d.showModal();
 }
 function flip(id, add) { if (add) { S.keep.add(id); S.out.delete(id); } else { S.out.add(id); S.keep.delete(id); } said[id] = add ? 'keep' : 'out'; put('prefs', 'said', said); review(); toast(add ? 'Added' : 'Left out from now on. It’s at the bottom if you change your mind.'); }
 // Watch one clip. m: the part that's in the movie, if it is. swap: take it out or put it in. redraw: after it has been turned.

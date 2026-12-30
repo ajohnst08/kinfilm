@@ -105,6 +105,14 @@ export function focus(faces, sw, sh, W, H) {
   const zoom = clamp(1 / Math.max(0.01, hi - lo), 1, most), half = 0.5 / zoom; return { ...whole, zoom, [k]: clamp((lo + hi) / 2, half, 1 - half) };
 }
 
+// The lengths to offer, in seconds, when everything worth keeping lasts `full`
+// seconds, and the `usual` one to start on. 0 is all of it, which is where a
+// movie starts when there isn't enough to be choosy about.
+export function lengths(full) {
+  const set = full < 900 ? [60, 180, 600] : full < 2700 ? [180, 300, 600] : full < 7200 ? [300, 600, 1200] : [600, 1200, 1800], fits = set.filter(s => s < full * 0.92);
+  return { fits, usual: fits.includes(set[1]) ? set[1] : 0 };
+}
+
 // Puts a title on the first moment of each chapter: a month, or a day in a short
 // movie. `moments` are in order; `birth` and `name` add the child's age.
 export function chapters(moments, { birth, name = '' } = {}) {
@@ -123,15 +131,24 @@ export function cover(moments, used = new Set(), now = null) {
   return from.find(m => m.id === now) ?? from.reduce((x, m) => m.value > x.value ? m : x);
 }
 
+// When there is little footage, a second take or a glimpse of someone is better
+// than a very short movie. These come back, best first, until it is this long.
+export const ENOUGH = 180;
+const glimpse = rec => rec.face.some(v => v > 0) && (top(rec.kid) >= 0.05 || top(rec.size_) >= 0.09);
+
 // seconds: how long the movie should be, or 0 for everything worth keeping.
+// `extra` in the answer counts the clips that came back to fill it out.
 export function plan(recs, { seconds = 0, out, keep, birth, name = '' } = {}) {
   const why = sort(recs, { out, keep }), pool = [], usable = recs.filter(r => !why.has(r.id)).length;
   const len = seconds ? Math.min(11, Math.max(momentLength(seconds), seconds / Math.max(1, usable))) : momentLength(0);   // few videos: let each run longer
-  for (const r of recs) if (!why.has(r.id)) {
+  const add = r => {
     const whole = r.edit && r.dur <= len * 1.6, n = seconds ? 1 : 1 + (r.dur > 75 ? 1 : 0) + (r.dur > 180 ? 1 : 0), c = charm(r);
     const got = whole ? [{ a: 0, b: r.dur - 0.05, score: 9 }] : moments(r, len, n);
-    got.forEach((m, i) => pool.push({ id: r.id, t: r.t, a: m.a, b: m.b, value: c + (r.edit ? 0.6 : 0) + (keep?.has(r.id) ? 50 : 0) - i * 0.3 }));
-  }
+    got.forEach((m, i) => pool.push({ id: r.id, t: r.t, a: m.a, b: m.b, value: c + (r.edit ? 0.6 : 0) + (keep?.has(r.id) ? 50 : 0) - i * 0.3 })); return Math.min(r.dur, 11);   // how much it could fill
+  };
+  let have = 0, extra = 0; for (const r of recs) if (!why.has(r.id)) have += add(r);
+  const back = recs.filter(r => why.get(r.id) === 'retake' || why.get(r.id) === 'nobody' && glimpse(r)).sort((x, y) => charm(y) - charm(x));
+  for (const r of back) if (have < (seconds || ENOUGH) - len / 2) { why.delete(r.id); have += add(r); extra++; }
   let chosen = pool;
   if (seconds) {                               // best first, but share the days out
     chosen = []; const days = new Map(), months = new Map(), left = new Set(pool); let sum = 0;
@@ -143,5 +160,5 @@ export function plan(recs, { seconds = 0, out, keep, birth, name = '' } = {}) {
   }
   chosen.sort((x, y) => x.t - y.t || x.a - y.a);
   chapters(chosen, { birth, name });
-  return { moments: chosen, why, seconds: chosen.reduce((s, m) => s + m.b - m.a, 0) };
+  return { moments: chosen, why, extra, seconds: chosen.reduce((s, m) => s + m.b - m.a, 0) };
 }

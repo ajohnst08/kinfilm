@@ -8,7 +8,8 @@
 html { font: 18px/1.45 var(--font); background: var(--paper); color: var(--ink); -webkit-text-size-adjust: 100%; }
 body { margin: 0; min-height: 100dvh; }
 main { max-width: 34rem; margin: 0 auto; min-height: 100dvh; display: flex; flex-direction: column; padding: max(1.1rem, env(safe-area-inset-top)) max(1.1rem, env(safe-area-inset-right)) max(1.1rem, env(safe-area-inset-bottom)) max(1.1rem, env(safe-area-inset-left)); }
-h1, h2, h3, p { margin: 0; text-wrap: balance; }
+h1, h2, h3, p { margin: 0; text-wrap: pretty; } h1, h2, .mid, .mid p { text-wrap: balance; } .note, .note p { text-wrap: wrap; }
+input[type=range] { width: 100%; height: 2.75rem; margin: 0; accent-color: var(--coral); }
 h1 { font-size: 2.05rem; line-height: 1.12; font-weight: 750; letter-spacing: -.02em; }
 h2 { font-size: 1.3rem; line-height: 1.2; font-weight: 700; letter-spacing: -.01em; }
 .soft { color: var(--soft); } .small { font-size: .86rem; } .mid { text-align: center; }
