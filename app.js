@@ -14,7 +14,7 @@ const h = (tag, props = {}, ...kids) => {
   e.append(...kids.flat(9).filter(k => k != null && k !== false)); return e;
 };
 const svg = d => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 24 24'); s.setAttribute('aria-hidden', 'true'); const p = document.createElementNS(s.namespaceURI, 'path'); p.setAttribute('d', d); p.setAttribute('fill', 'none'); p.setAttribute('stroke', 'currentColor'); p.setAttribute('stroke-width', '2.2'); p.setAttribute('stroke-linecap', 'round'); p.setAttribute('stroke-linejoin', 'round'); s.append(p); return s; };
-const I = { lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', back: 'M15 5l-7 7 7 7', x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', share: 'M12 15V4M8 7.5L12 3.5l4 4M6 12v8h12v-8', play: 'M8 5.5v13l10.5-6.5z' };
+const I = { lock: 'M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3', back: 'M15 5l-7 7 7 7', x: 'M6 6l12 12M18 6L6 18', plus: 'M12 5v14M5 12h14', share: 'M12 15V4M8 7.5L12 3.5l4 4M6 12v8h12v-8', play: 'M8 5.5v13l10.5-6.5z', save: 'M12 4v11M8 11.5l4 4 4-4M5 19.5h14' };
 const show = (...kids) => {
   $.replaceChildren(...kids.flat().filter(Boolean)); scrollTo(0, 0);
   const used = new Set([...$.querySelectorAll('img,video')].flatMap(e => [e.src, e.poster]));   // let go of pictures no longer on screen
@@ -143,7 +143,17 @@ async function making(p, meta) {
 async function watch(m, fresh) {
   const own = !!engine.play, u = own ? '' : await engine.movieURL(m); let sure = false; if (u.startsWith('blob:')) S.urls.push(u);
   const rm = h('button', { class: 'btn plain', onclick: async () => { if (!sure) { sure = true; rm.textContent = 'Tap again to delete this movie'; return; } await engine.remove(m); toast(engine.background ? 'Deleted. Your videos, and any copy you saved, are untouched.' : 'Movie deleted. Your videos are untouched.'); home(); } }, 'Delete this movie');
-  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), own ? h('div', { class: 'frame still' + (m.tall === false ? ' wide' : '') }, h('img', { src: url(m.poster), alt: '' }), h('button', { class: 'go', 'aria-label': 'Play the movie', onclick: () => engine.play(m) }, h('i', {}, svg(I.play)))) : h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), h('button', { class: 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), 'Save or share'), h('p', { class: 'soft small mid' }, engine.background ? 'This also puts a copy in your gallery, in a folder called Kinfilm.' : m.blob ? 'Save it before you close this page. It can’t be kept here, which usually means this is a Private tab. Choose Save Video.' : 'To keep it with your photos, choose Save Video.'), rm));
+  const note = h('p', { class: 'soft small mid' }), keep = own && h('button', { class: 'btn main' });      // Android: saving and sharing are separate
+  const draw = s => {
+    keep.disabled = s === 'busy'; keep.replaceChildren(svg(I.save), s === 'yes' ? 'See it in your gallery' : s === 'busy' ? 'Saving…' : 'Save to your gallery');
+    note.textContent = s === 'yes' ? 'Saved in your gallery, in a folder called Kinfilm.' : 'Saving puts a copy in your gallery, in a folder called Kinfilm.';
+    keep.onclick = async () => {
+      if (s === 'yes') { if (!engine.view(m)) { draw('no'); toast('That copy isn’t there any more. You can save it again.'); } return; }
+      draw('busy'); const ok = await engine.save(m); draw(ok ? 'yes' : 'no'); toast(ok ? 'Saved to your gallery' : 'It couldn’t be saved. Your phone may be low on space.');
+    };
+  };
+  if (own) { const s = engine.saveState(m); draw(s); if (s === 'busy') keep.onclick(); }
+  show(bar(home), h('div', { class: 'stack done' }, h('h1', {}, fresh ? 'Your movie is ready' : m.title), own ? h('div', { class: 'frame still' + (m.tall === false ? ' wide' : '') }, h('img', { src: url(m.poster), alt: '' }), h('button', { class: 'go', 'aria-label': 'Play the movie', onclick: () => engine.play(m) }, h('i', {}, svg(I.play)))) : h('video', { src: u, controls: true, playsInline: true, poster: url(m.poster) }), h('p', { class: 'soft mid' }, `${fresh ? m.title + ', ' : ''}${howLong(m.seconds)}`), keep, h('button', { class: own ? 'btn' : 'btn main', onclick: async () => { if (await engine.share(m)) toast('Done'); } }, svg(I.share), own ? 'Share' : 'Save or share'), own ? note : h('p', { class: 'soft small mid' }, m.blob ? 'Save it before you close this page. It can’t be kept here, which usually means this is a Private tab. Choose Save Video.' : 'To keep it with your photos, choose Save Video.'), rm));
 }
 
 window.__yl = { S, engine, gather, review, home, current };   // for testing
